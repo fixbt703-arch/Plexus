@@ -67,6 +67,8 @@ async function check(manual = false) {
   if (!app.isPackaged) {
     return send({ state: 'unsupported', error: 'Обновления доступны в собранной версии.' });
   }
+  available = null;
+  downloaded = null;
   send({ state: 'checking', error: undefined });
   try {
     const release = await githubLatest();
