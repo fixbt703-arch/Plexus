@@ -541,7 +541,7 @@ export class App {
         { class: 'sidebar__brand-id' },
         brandMark(30),
         h('span', { class: 'sidebar__brand-name', text: 'Plexus' }),
-        h('span', { class: 'sidebar__brand-badge', text: '3.3' }),
+        h('span', { class: 'sidebar__brand-badge', text: '1.0' }),
       ),
       h('div', { class: 'sidebar__brand-actions' }, menuButton),
     );

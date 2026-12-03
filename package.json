@@ -1,7 +1,7 @@
 {
   "name": "plexus",
   "private": true,
-  "version": "3.3.1",
+  "version": "1.0.0",
   "type": "module",
   "main": "electron/main.cjs",
   "description": "Plexus — serverless messenger. End-to-end encryption, no accounts, no Plexus servers.",

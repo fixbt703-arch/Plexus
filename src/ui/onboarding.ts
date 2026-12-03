@@ -230,7 +230,7 @@ export function createOnboarding(handlers: OnboardingHandlers): HTMLElement {
   const intro = h(
     'div',
     { class: 'onboarding__intro' },
-    h('span', { class: 'onboarding__eyebrow' }, 'PLEXUS 3.3'),
+    h('span', { class: 'onboarding__eyebrow' }, 'PLEXUS 1.0'),
     h('h2', { class: 'onboarding__headline' }, 'Общайтесь ', h('span', { class: 'text-gradient', text: 'напрямую' }), '.'),
     h(
       'p',
