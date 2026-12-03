@@ -1,0 +1,194 @@
+import { expect, test, type Browser, type Page } from '@playwright/test';
+import { addByUsername } from './username-flow';
+
+const RELAY = 'ws://127.0.0.1:7777';
+const DEAD_RELAY = 'ws://127.0.0.1:9';
+const SETTINGS = {
+  theme: 'light',
+  sound: false,
+  notifications: false,
+  relays: [RELAY],
+};
+
+async function seedSettings(page: Page): Promise<void> {
+  await page.addInitScript((settings) => {
+    localStorage.setItem('plexus.v1.settings', JSON.stringify(settings));
+  }, SETTINGS);
+}
+
+function uniqueUsername(prefix: string): string {
+  return `${prefix}${Date.now().toString(36)}${Math.floor(Math.random() * 1000)}`.slice(0, 20);
+}
+
+async function createProfile(page: Page, name: string): Promise<void> {
+  await page.goto('/');
+  await page.waitForSelector('[data-testid="onboarding"]');
+  await page.fill('[data-testid="onboarding-name"]', name);
+  await page.fill('[data-testid="onboarding-username"]', uniqueUsername(name === 'Аня' ? 'anya' : 'bob'));
+  await page.click('[data-testid="onboarding-create"]');
+  await page.waitForSelector('.shell');
+  await expect(page.locator('[data-testid="network-status"]')).toContainText('узел', {
+    timeout: 20_000,
+  });
+  await page.waitForTimeout(500);
+}
+
+async function readInvite(page: Page): Promise<string> {
+  return page.evaluate(() => {
+    const identity = JSON.parse(localStorage.getItem('plexus.v1.identity') || '{}');
+    return String(identity.username || '');
+  });
+}
+
+async function addContact(page: Page, username: string): Promise<void> {
+  await addByUsername(page, username);
+}
+
+async function replaceRelay(page: Page, from: string, to: string): Promise<void> {
+  const fromHost = from.replace(/^wss?:\/\//, '');
+  const toHost = to.replace(/^wss?:\/\//, '');
+  await page.click('[data-testid="profile-chip"]');
+  await page.waitForSelector('.modal--settings');
+  await page.fill('.relay-add .field__input', to);
+  await page.locator('.relay-add button').click();
+  await expect(page.locator('.relay-row').filter({ hasText: toHost })).toHaveCount(1);
+  const oldRow = page.locator('.relay-row').filter({ hasText: fromHost });
+  if (await oldRow.count()) await oldRow.locator('button').click();
+  await expect(page.locator('.relay-row').filter({ hasText: fromHost })).toHaveCount(0);
+  await expect(page.locator('.relay-row').filter({ hasText: toHost })).toHaveCount(1);
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(400);
+}
+
+async function openPair(browser: Browser) {
+  const contextA = await browser.newContext({ viewport: { width: 1280, height: 820 } });
+  const contextB = await browser.newContext({ viewport: { width: 1280, height: 820 } });
+  const pageA = await contextA.newPage();
+  const pageB = await contextB.newPage();
+  await seedSettings(pageA);
+  await seedSettings(pageB);
+  pageA.on('pageerror', (error) => console.log('[A pageerror]', error.message));
+  pageB.on('pageerror', (error) => console.log('[B pageerror]', error.message));
+  await createProfile(pageA, 'Аня');
+  await createProfile(pageB, 'Боб');
+  const invite = await readInvite(pageA);
+  await addContact(pageB, invite);
+  await expect(pageB.locator('[data-testid="chat-name"]')).toHaveText('Аня');
+  return { contextA, contextB, pageA, pageB };
+}
+
+test('Plexus web build: messaging, replies, deletion, persistence, theme and mobile layout', async ({
+  browser,
+}) => {
+  const { contextA, contextB, pageA, pageB } = await openPair(browser);
+
+  const stamp = Date.now().toString(36);
+  await pageB.fill('[data-testid="composer-input"]', `Привет, Аня! ${stamp}`);
+  await pageB.press('[data-testid="composer-input"]', 'Enter');
+  await expect(pageB.locator('.msg--out .msg__text').last()).toContainText(stamp);
+
+  await expect(pageA.locator('[data-testid="chat-row"]')).toHaveCount(1, { timeout: 20_000 });
+  await pageA.locator('[data-testid="chat-row"]').first().click();
+  await pageA.waitForSelector('.chat');
+  await expect(pageA.locator('.msg--in .msg__text').last()).toContainText(stamp);
+
+  await expect(pageB.locator('.msg--out .msg__status').last()).toHaveAttribute('title', 'Прочитано', {
+    timeout: 15_000,
+  });
+
+  // Reply flow.
+  const incoming = pageA.locator('.msg--in').last();
+  await incoming.hover();
+  await incoming.locator('.msg__reply').click();
+  await expect(pageA.locator('.reply-bar')).toBeVisible();
+  await pageA.fill('[data-testid="composer-input"]', 'И тебе привет!');
+  await pageA.press('[data-testid="composer-input"]', 'Enter');
+  await expect(pageB.locator('.msg--in .msg__text').last()).toHaveText('И тебе привет!', {
+    timeout: 20_000,
+  });
+  await expect(pageB.locator('.msg--in .quote__text').last()).toContainText(stamp);
+
+  // Delete for everyone via the context menu.
+  await pageA.locator('.msg--out').last().click({ button: 'right' });
+  await pageA.locator('.popover__item').filter({ hasText: 'Удалить у всех' }).click();
+  await pageA.locator('.modal--dialog').getByRole('button', { name: 'Удалить' }).click();
+  await expect(pageA.locator('.msg--out .msg__text')).toHaveCount(0, { timeout: 10_000 });
+  await expect(pageB.locator('.msg--in .msg__text')).toHaveCount(0, { timeout: 10_000 });
+
+  // Search filters the chat list.
+  await pageA.fill('[data-testid="search"]', 'привет');
+  await expect(pageA.locator('[data-testid="chat-row"]')).toHaveCount(1);
+  await pageA.fill('[data-testid="search"]', '');
+  await pageA.locator('[data-testid="search"]').press('Escape');
+
+  // Theme switch and settings dialog.
+  await pageA.click('[data-testid="profile-chip"]');
+  await expect(pageA.locator('.modal--settings')).toBeVisible();
+  await pageA.locator('.segment__item').filter({ hasText: 'Тёмная' }).click();
+  await expect(pageA.locator('html')).toHaveAttribute('data-theme', 'dark');
+  await pageA.waitForTimeout(500);
+  await pageA.screenshot({ path: 'tests/screens/web-settings-dark.png' });
+  await pageA.keyboard.press('Escape');
+  await expect(pageA.locator('.modal--settings')).toHaveCount(0);
+  await pageA.waitForTimeout(600);
+  await pageA.screenshot({ path: 'tests/screens/web-chat-dark.png' });
+
+  // Reload restores the identity, chat and history.
+  await pageB.reload();
+  await pageB.waitForSelector('.shell');
+  await expect(pageB.locator('[data-testid="chat-row"]')).toHaveCount(1);
+  await pageB.waitForTimeout(700);
+  await pageB.screenshot({ path: 'tests/screens/web-chat-restored.png' });
+  await pageB.locator('[data-testid="chat-row"]').first().click();
+  await expect(pageB.locator('.msg--out .msg__text').last()).toContainText(stamp);
+
+  // Mobile drawer navigation.
+  await pageB.setViewportSize({ width: 390, height: 844 });
+  await pageB.waitForTimeout(600);
+  await pageB.screenshot({ path: 'tests/screens/web-mobile-chat.png' });
+  await pageB.click('[data-testid="back"]');
+  await expect(pageB.locator('.shell')).not.toHaveClass(/is-chat-open/);
+  await pageB.waitForTimeout(500);
+  await pageB.screenshot({ path: 'tests/screens/web-mobile-list.png' });
+  await pageB.locator('[data-testid="chat-row"]').first().click();
+  await expect(pageB.locator('.chat')).toBeVisible();
+
+  await contextA.close();
+  await contextB.close();
+});
+
+test('Plexus queues a message offline and delivers it after reconnect', async ({ browser }) => {
+  const { contextA, contextB, pageA, pageB } = await openPair(browser);
+
+  await pageB.fill('[data-testid="composer-input"]', 'Проверка связи');
+  await pageB.press('[data-testid="composer-input"]', 'Enter');
+  await expect(pageB.locator('.msg--out .msg__text').last()).toHaveText('Проверка связи');
+  await expect(pageA.locator('[data-testid="chat-row"]')).toHaveCount(1, { timeout: 20_000 });
+  await pageA.locator('[data-testid="chat-row"]').first().click();
+  await pageA.waitForSelector('.chat');
+
+  await replaceRelay(pageA, RELAY, DEAD_RELAY);
+  await expect(pageA.locator('[data-testid="network-status"]')).toContainText('Нет связи', {
+    timeout: 25_000,
+  });
+
+  await pageA.fill('[data-testid="composer-input"]', 'Офлайн-сообщение');
+  await pageA.press('[data-testid="composer-input"]', 'Enter');
+  await expect(pageA.locator('.msg--out .msg__status.is-failed')).toBeVisible({ timeout: 20_000 });
+
+  await replaceRelay(pageA, DEAD_RELAY, RELAY);
+  await expect(pageA.locator('[data-testid="network-status"]')).toContainText('узел', {
+    timeout: 25_000,
+  });
+  await expect(pageB.locator('.msg--in .msg__text').last()).toHaveText('Офлайн-сообщение', {
+    timeout: 30_000,
+  });
+  await expect(pageA.locator('.msg--out .msg__status').last()).toHaveAttribute(
+    'title',
+    /Доставлено|Прочитано/,
+    { timeout: 25_000 },
+  );
+
+  await contextA.close();
+  await contextB.close();
+});

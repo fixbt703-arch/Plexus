@@ -1,0 +1,51 @@
+{
+  "name": "plexus",
+  "private": true,
+  "version": "3.3.0",
+  "type": "module",
+  "main": "electron/main.cjs",
+  "description": "Plexus — serverless messenger. End-to-end encryption, no accounts, no Plexus servers.",
+  "author": "Plexus",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/fixbt703-arch/Plexus.git"
+  },
+  "homepage": "https://github.com/fixbt703-arch/Plexus",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview --port 4173 --strictPort --host 127.0.0.1",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:e2e": "playwright test",
+    "test:electron": "npm run build && playwright test -c playwright.electron.config.ts",
+    "icon": "node scripts/icon.mjs",
+    "electron": "npm run build && electron .",
+    "dist:portable": "npm run build && npm run icon && electron-builder --win portable --x64",
+    "dist:installer": "npm run build && npm run icon && electron-builder --win nsis --x64",
+    "dist:win": "npm run build && npm run icon && electron-builder --win --x64",
+    "release:github": "npm run dist:win && npm run release:web",
+    "release:web": "node scripts/release.mjs",
+    "check": "npm run typecheck && npm run test"
+  },
+  "dependencies": {
+    "@fontsource-variable/manrope": "^5.3.0"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.65.2",
+    "@types/node": "^26.6.11",
+    "@types/ws": "^8.18.2",
+    "electron": "^45.6.0",
+    "electron-builder": "^26.18.0",
+    "nostr-tools": "^2.26.1",
+    "png-to-ico": "^3.0.1",
+    "qrcode-generator": "^2.0.4",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.1",
+    "vite-plugin-singlefile": "^2.3.4",
+    "vitest": "^5.1.2",
+    "ws": "^8.23.1"
+  }
+}
