@@ -9,7 +9,8 @@ const { spawn } = require('node:child_process');
 
 const OWNER = 'fixbt703-arch';
 const REPO = 'Plexus';
-const API = `https://api.github.com/repos/${OWNER}/${REPO}/releases/latest`;
+const RELEASES = `https://github.com/${OWNER}/${REPO}/releases`;
+const ASSETS = `https://github.com/${OWNER}/${REPO}/releases/download`;
 
 let getWindow = () => null;
 let state = { state: 'idle' };
@@ -44,15 +45,22 @@ function compareVersions(a, b) {
   return 0;
 }
 
-async function githubRelease() {
-  const response = await fetch(API, {
-    headers: {
-      Accept: 'application/vnd.github+json',
-      'User-Agent': 'Plexus-Updater',
-    },
+async function githubLatest() {
+  const response = await fetch(`${RELEASES}/latest`, {
+    redirect: 'manual',
+    headers: { 'User-Agent': 'Plexus-Updater' },
   });
-  if (!response.ok) throw new Error(`GitHub ${response.status}`);
-  return response.json();
+  let location = response.headers.get('location') || '';
+  if (response.status === 200) {
+    const html = await response.text();
+    const match = html.match(/\/releases\/tag\/([^"'/]+)/);
+    if (match) location = `${RELEASES}/tag/${match[1]}`;
+  }
+  if (!location) throw new Error(`GitHub ${response.status}`);
+  const tag = decodeURIComponent(location.split('/').pop() || '');
+  const version = tag.replace(/^v/i, '');
+  if (!version) throw new Error('В релизе нет версии');
+  return { tag, version, page: location };
 }
 
 async function check(manual = false) {
@@ -61,37 +69,41 @@ async function check(manual = false) {
   }
   send({ state: 'checking', error: undefined });
   try {
-    const release = await githubRelease();
-    const version = String(release.tag_name || '').replace(/^v/i, '');
-    if (!version) throw new Error('В релизе нет версии');
+    const release = await githubLatest();
+    const version = release.version;
     if (compareVersions(version, app.getVersion()) <= 0) {
       return send({
         state: 'none',
         version,
         current: app.getVersion(),
-        notes: release.body || '',
+        notes: '',
         manual,
       });
     }
     const assetName = isPortable()
       ? `Plexus-${version}-portable.exe`
       : `Plexus-Setup-${version}.exe`;
-    const asset = (release.assets || []).find((item) => item.name === assetName);
-    if (!asset) throw new Error(`В релизе нет ${assetName}`);
-    const sums = (release.assets || []).find((item) => item.name === 'SHA256SUMS.txt');
+    const asset = {
+      name: assetName,
+      browser_download_url: `${ASSETS}/${encodeURIComponent(release.tag)}/${encodeURIComponent(assetName)}`,
+    };
+    const sums = {
+      name: 'SHA256SUMS.txt',
+      browser_download_url: `${ASSETS}/${encodeURIComponent(release.tag)}/SHA256SUMS.txt`,
+    };
     available = {
       version,
       asset,
       sums,
-      notes: release.body || '',
-      page: release.html_url,
+      notes: '',
+      page: release.page,
     };
     return send({
       state: 'available',
       version,
       current: app.getVersion(),
-      notes: release.body || '',
-      page: release.html_url,
+      notes: '',
+      page: release.page,
       manual,
     });
   } catch (error) {
