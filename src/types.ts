@@ -13,6 +13,18 @@ export type MessageDirection = 'in' | 'out';
 export type MessageStatus = 'sending' | 'sent' | 'delivered' | 'read' | 'failed';
 export type AttachmentKind = 'image' | 'video' | 'voice' | 'file';
 
+export interface RemotePart {
+  url: string;
+  iv: string;
+  size: number;
+}
+
+export interface RemoteFile {
+  server: string;
+  key: string;
+  parts: RemotePart[];
+}
+
 export interface AttachmentMeta {
   id: string;
   kind: AttachmentKind;
@@ -24,6 +36,8 @@ export interface AttachmentMeta {
   width?: number;
   height?: number;
   duration?: number;
+  /** Large files live on a public Blossom server, encrypted per part. */
+  remote?: RemoteFile;
 }
 
 export interface Message {
@@ -95,6 +109,7 @@ export interface Settings {
   typingIndicator: boolean;
   presence: boolean;
   deviceSync: boolean;
+  blossomServer: string;
   turnUrl: string;
   turnUsername: string;
   turnCredential: string;

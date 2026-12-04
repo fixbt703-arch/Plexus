@@ -6180,3 +6180,154 @@ html.is-desktop .auth__card {
   word-break: break-word;
   max-width: 100%;
 }
+
+/* ------------------------------------------------ markdown in message text */
+
+.msg__inline-code {
+  font-family: var(--mono);
+  font-size: 0.9em;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--text) 8%, transparent);
+}
+
+.msg__code-block {
+  margin: 5px 0 3px;
+  padding: 8px 10px;
+  max-width: 100%;
+  overflow-x: auto;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--text) 8%, transparent);
+  border: 1px solid color-mix(in srgb, var(--text) 8%, transparent);
+  white-space: pre;
+  tab-size: 2;
+}
+
+.msg__code-block code {
+  font-family: var(--mono);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.msg__spoiler {
+  border-radius: 4px;
+  background: color-mix(in srgb, currentColor 78%, transparent);
+  color: transparent;
+  cursor: pointer;
+  user-select: none;
+  transition:
+    background-color 0.16s var(--ease),
+    color 0.16s var(--ease);
+}
+
+.msg__spoiler * {
+  color: transparent;
+}
+
+.msg__spoiler.is-revealed {
+  background: transparent;
+  color: inherit;
+  cursor: inherit;
+  user-select: text;
+}
+
+.msg__spoiler.is-revealed * {
+  color: inherit;
+}
+
+/* Keep every settings control on one shared right edge. */
+.setting-row__control {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  min-width: 240px;
+  margin-left: auto;
+}
+
+@media (max-width: 640px) {
+  .setting-row {
+    align-items: flex-start;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .setting-row__control {
+    width: 100%;
+    min-width: 0;
+  }
+}
+
+/* --------------------------------------------------------- large attachments */
+
+.attachment__remote {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 9px 10px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--text) 5%, transparent);
+}
+
+.attachment__remote-thumb {
+  width: 48px;
+  height: 48px;
+  flex: none;
+  border-radius: 9px;
+  object-fit: cover;
+}
+
+.attachment__remote-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.attachment__remote-name {
+  font-size: 13px;
+  font-weight: 650;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.attachment__remote-size,
+.attachment__remote-note {
+  font-size: 11px;
+  color: var(--text-3);
+}
+
+.attachment__remote-btn {
+  flex: none;
+  max-width: 150px;
+}
+
+.blossom-box {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 8px 0 2px;
+}
+
+.blossom-box .field {
+  margin: 0;
+}
+
+.toast--progress .toast__icon {
+  color: var(--accent);
+}
+
+@media (max-width: 540px) {
+  .attachment__remote {
+    gap: 8px;
+    padding: 8px;
+  }
+
+  .attachment__remote-btn {
+    max-width: 120px;
+    padding-inline: 8px;
+    font-size: 11px;
+  }
+}

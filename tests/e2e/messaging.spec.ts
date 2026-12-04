@@ -124,6 +124,10 @@ test('Plexus web build: messaging, replies, deletion, persistence, theme and mob
   // Theme switch and settings dialog.
   await pageA.click('[data-testid="profile-chip"]');
   await expect(pageA.locator('.modal--settings')).toBeVisible();
+  const controlRights = await pageA.locator('.setting-row__control').evaluateAll((nodes) =>
+    nodes.map((node) => Math.round(node.getBoundingClientRect().right)),
+  );
+  expect(Math.max(...controlRights) - Math.min(...controlRights)).toBeLessThanOrEqual(1);
   await pageA.locator('.segment__item').filter({ hasText: 'Тёмная' }).click();
   await expect(pageA.locator('html')).toHaveAttribute('data-theme', 'dark');
   await pageA.waitForTimeout(500);
@@ -159,6 +163,33 @@ test('Plexus web build: messaging, replies, deletion, persistence, theme and mob
   await pageB.screenshot({ path: 'tests/screens/web-mobile-list.png' });
   await pageB.locator('[data-testid="chat-row"]').first().click();
   await expect(pageB.locator('.chat')).toBeVisible();
+
+  await contextA.close();
+  await contextB.close();
+});
+
+test('Telegram-style markdown is rendered safely in messages', async ({ browser }) => {
+  const { contextA, contextB, pageA, pageB } = await openPair(browser);
+  await pageB.fill(
+    '[data-testid="composer-input"]',
+    '**жирный** _курсив_ __подчёркнутый__ ~~зачёркнутый~~ ||секрет|| `код` [ссылка](https://example.com)',
+  );
+  await pageB.press('[data-testid="composer-input"]', 'Enter');
+  await expect(pageB.locator('.msg--out strong').last()).toHaveText('жирный');
+  await expect(pageB.locator('.msg--out em').last()).toHaveText('курсив');
+  await expect(pageB.locator('.msg--out u').last()).toHaveText('подчёркнутый');
+  await expect(pageB.locator('.msg--out s').last()).toHaveText('зачёркнутый');
+  await expect(pageB.locator('.msg--out code.msg__inline-code')).toHaveText('код');
+  await expect(pageB.locator('.msg--out a.msg__link')).toHaveAttribute('href', 'https://example.com/');
+
+  await pageA.locator('[data-testid="chat-row"]').first().click();
+  await pageA.waitForSelector('.chat');
+  const spoiler = pageA.locator('.msg--in .msg__spoiler').last();
+  await expect(spoiler).toBeVisible();
+  await expect(spoiler).not.toHaveClass(/is-revealed/);
+  await spoiler.click();
+  await expect(spoiler).toHaveClass(/is-revealed/);
+  await expect(pageA.locator('.msg--in strong').last()).toHaveText('жирный');
 
   await contextA.close();
   await contextB.close();

@@ -108,6 +108,49 @@ describe('protocol / validation', () => {
     expect(parseWire(JSON.stringify({ v: 1, t: 'ack', s: 'read', ids: [] }))).toBeNull();
   });
 
+  it('accepts a 1 GB Blossom attachment manifest and rejects broken parts', () => {
+    const base = {
+      v: 1,
+      t: 'msg',
+      id: 'big',
+      text: '',
+      ts: Date.now(),
+      att: {
+        id: 'att-big',
+        kind: 'file',
+        name: 'video.mp4',
+        size: 1024 * 1024 * 1024,
+        mime: 'video/mp4',
+        chunks: 1,
+        remote: {
+          server: 'https://blossom.example',
+          key: 'A'.repeat(44),
+          parts: [{ url: 'https://blossom.example/part-1', iv: 'A'.repeat(16), size: 1024 }],
+        },
+      },
+    };
+    expect(parseWire(JSON.stringify(base))).toMatchObject({
+      t: 'msg',
+      att: { size: 1024 * 1024 * 1024, chunks: 1 },
+    });
+    expect(
+      parseWire(
+        JSON.stringify({
+          ...base,
+          att: { ...base.att, chunks: 2 },
+        }),
+      ),
+    ).toBeNull();
+    expect(
+      parseWire(
+        JSON.stringify({
+          ...base,
+          att: { ...base.att, size: 1024 * 1024 * 1024 + 1 },
+        }),
+      ),
+    ).toBeNull();
+  });
+
   it('enforces the message length limit', () => {
     const tooLong = 'x'.repeat(MAX_MESSAGE_LENGTH + 1);
     expect(parseWire(JSON.stringify({ v: 1, t: 'msg', id: 'a', text: tooLong, ts: Date.now() }))).toBeNull();

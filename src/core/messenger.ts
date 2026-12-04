@@ -24,6 +24,7 @@ import {
   MAX_ATTACHMENT_CHUNKS,
   MAX_MESSAGE_LENGTH,
   MEDIA_CHUNK_SIZE,
+  RELAY_ATTACHMENT_BYTES,
   SYNC_D_TAG,
   buildAckEvent,
   buildChunkEvent,
@@ -64,7 +65,9 @@ import {
   hasBlob,
   putChunk,
   storeBlob,
+  storeLargeFile,
 } from './media';
+import { uploadLargeFile } from './blossom';
 import { CallManager, type CallSnapshot } from './calls';
 import { GroupCallManager, type GroupCallSnapshot } from './groupCall';
 import { loadJSON, saveJSON, shortKey, throttle, uid } from './utils';
@@ -598,6 +601,7 @@ export class Messenger {
         text: message.text,
         ts: message.ts,
         reply: message.replyTo,
+        att: message.attachment,
         sender: { pk: identity.pk, name: identity.name, color: identity.color },
       };
       const encrypted = await encryptGroupPayload(group.key, payload);
@@ -634,6 +638,7 @@ export class Messenger {
       height?: number;
       duration?: number;
       caption?: string;
+      onProgress?: (done: number, total: number) => void;
     } = {},
   ): Promise<Message | null> {
     const identity = this.store.identity;
@@ -643,6 +648,9 @@ export class Messenger {
       return this.sendGroupAttachment(contact, file, kind, options);
     }
     if (!file.size || file.size > MAX_ATTACHMENT_BYTES) return null;
+    if (file.size > RELAY_ATTACHMENT_BYTES) {
+      return this.sendRemoteAttachment(chatId, contact, file, kind, options);
+    }
     const chunks = Math.ceil(file.size / MEDIA_CHUNK_SIZE);
     if (chunks < 1 || chunks > MAX_ATTACHMENT_CHUNKS) return null;
     const caption = (options.caption ?? '').replace(/\r\n/g, '\n').trim().slice(0, MAX_MESSAGE_LENGTH);
@@ -734,6 +742,131 @@ export class Messenger {
     return message;
   }
 
+  private async sendRemoteAttachment(
+    chatId: string,
+    contact: Contact,
+    file: Blob,
+    kind: AttachmentMeta['kind'],
+    options: {
+      name?: string;
+      thumb?: string;
+      width?: number;
+      height?: number;
+      duration?: number;
+      caption?: string;
+      onProgress?: (done: number, total: number) => void;
+    },
+  ): Promise<Message | null> {
+    const identity = this.store.identity;
+    if (!identity || !this.pool) return null;
+    const name = (options.name || (file instanceof File ? file.name : '') || 'Файл').slice(0, 180);
+    const mime = file.type || 'application/octet-stream';
+    const uploadFile =
+      file instanceof File ? file : new File([file], name, { type: mime });
+    let remote;
+    try {
+      remote = await uploadLargeFile(
+        uploadFile,
+        identity,
+        this.store.settings.blossomServer,
+        options.onProgress,
+      );
+    } catch {
+      return null;
+    }
+    const caption = (options.caption ?? '').replace(/\r\n/g, '\n').trim().slice(0, MAX_MESSAGE_LENGTH);
+    const attachment: AttachmentMeta = {
+      id: uid(),
+      kind,
+      name,
+      size: file.size,
+      mime,
+      chunks: remote.parts.length,
+      thumb: options.thumb,
+      width: options.width,
+      height: options.height,
+      duration: options.duration,
+      remote,
+    };
+    await storeLargeFile(attachment.id, uploadFile);
+    const message: Message = {
+      id: uid(),
+      chatId,
+      dir: 'out',
+      text: caption,
+      ts: Date.now(),
+      status: 'sending',
+      attachment,
+    };
+    this.store.addMessage(message);
+    this.emit({ type: 'messages', chatId });
+    void this.transmit(chatId, message);
+    void contact;
+    return message;
+  }
+
+  private async sendGroupRemoteAttachment(
+    contact: Contact,
+    file: Blob,
+    kind: AttachmentMeta['kind'],
+    options: {
+      name?: string;
+      thumb?: string;
+      width?: number;
+      height?: number;
+      duration?: number;
+      caption?: string;
+      onProgress?: (done: number, total: number) => void;
+    },
+  ): Promise<Message | null> {
+    const identity = this.store.identity;
+    const group = contact.group;
+    if (!identity || !group) return null;
+    const name = (options.name || (file instanceof File ? file.name : '') || 'Файл').slice(0, 180);
+    const mime = file.type || 'application/octet-stream';
+    const uploadFile =
+      file instanceof File ? file : new File([file], name, { type: mime });
+    let remote;
+    try {
+      remote = await uploadLargeFile(
+        uploadFile,
+        identity,
+        this.store.settings.blossomServer,
+        options.onProgress,
+      );
+    } catch {
+      return null;
+    }
+    const caption = (options.caption ?? '').replace(/\r\n/g, '\n').trim().slice(0, MAX_MESSAGE_LENGTH);
+    const attachment: AttachmentMeta = {
+      id: uid(),
+      kind,
+      name,
+      size: file.size,
+      mime,
+      chunks: remote.parts.length,
+      thumb: options.thumb,
+      width: options.width,
+      height: options.height,
+      duration: options.duration,
+      remote,
+    };
+    await storeLargeFile(attachment.id, uploadFile);
+    const message: Message = {
+      id: uid(),
+      chatId: contact.pk,
+      dir: 'out',
+      text: caption,
+      ts: Date.now(),
+      status: 'sending',
+      attachment,
+    };
+    this.store.addMessage(message);
+    this.emit({ type: 'messages', chatId: contact.pk });
+    void this.transmitGroup(contact, message);
+    return message;
+  }
+
   private async sendGroupAttachment(
     contact: Contact,
     file: Blob,
@@ -745,6 +878,7 @@ export class Messenger {
       height?: number;
       duration?: number;
       caption?: string;
+      onProgress?: (done: number, total: number) => void;
     },
   ): Promise<Message | null> {
     const identity = this.store.identity;
@@ -752,6 +886,9 @@ export class Messenger {
     const pool = this.pool;
     if (!identity || !group || !pool) return null;
     if (!file.size || file.size > MAX_ATTACHMENT_BYTES) return null;
+    if (file.size > RELAY_ATTACHMENT_BYTES) {
+      return this.sendGroupRemoteAttachment(contact, file, kind, options);
+    }
     const chunks = Math.ceil(file.size / MEDIA_CHUNK_SIZE);
     if (chunks < 1 || chunks > MAX_ATTACHMENT_CHUNKS) return null;
     const caption = (options.caption ?? '').replace(/\r\n/g, '\n').trim().slice(0, MAX_MESSAGE_LENGTH);
@@ -865,7 +1002,7 @@ export class Messenger {
   }
 
   private expectAttachment(attachment: AttachmentMeta, sender: string): void {
-    if (!attachment) return;
+    if (!attachment || attachment.remote) return;
     const now = Date.now();
     for (const [id, item] of this.expectedAttachments) {
       if (now - item.at > 10 * 60_000) {
@@ -1011,6 +1148,11 @@ export class Messenger {
     const attachment = message.attachment;
     const pool = this.pool;
     if (!identity || !attachment || !pool) return;
+    if (attachment.remote) {
+      if (contact.group) void this.transmitGroup(contact, message);
+      else void this.transmit(contact.pk, message);
+      return;
+    }
     const fail = (): void => {
       this.store.setMessageStatus(contact.pk, message.id, 'failed');
       this.emit({ type: 'messages', chatId: contact.pk });
@@ -1234,6 +1376,7 @@ export class Messenger {
       reply: message.replyTo,
       name: identity.name,
       color: identity.color,
+      att: message.attachment,
     };
     let event;
     try {

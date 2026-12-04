@@ -44,6 +44,7 @@ export const DEFAULT_SETTINGS: Settings = {
   typingIndicator: true,
   presence: true,
   deviceSync: true,
+  blossomServer: 'https://blossom.primal.net',
   turnUrl: '',
   turnUsername: '',
   turnCredential: '',
@@ -287,6 +288,10 @@ export class Store {
       typingIndicator: typeof raw.typingIndicator === 'boolean' ? raw.typingIndicator : true,
       presence: typeof raw.presence === 'boolean' ? raw.presence : true,
       deviceSync: typeof raw.deviceSync === 'boolean' ? raw.deviceSync : true,
+      blossomServer:
+        typeof raw.blossomServer === 'string' && /^https?:\/\/[^\s]+$/i.test(raw.blossomServer)
+          ? raw.blossomServer.trim().replace(/\/+$/, '').slice(0, 300)
+          : DEFAULT_SETTINGS.blossomServer,
       turnUrl:
         typeof raw.turnUrl === 'string' && /^turns?:[^\s]+$/i.test(raw.turnUrl.trim())
           ? raw.turnUrl.trim().slice(0, 300)

@@ -24,7 +24,7 @@ import { icon } from './icons';
 import { confirmDialog, openModal, type ModalHandle } from './modal';
 import { toast, toastError } from './toast';
 
-const VERSION = '1.0.3';
+const VERSION = '1.0.4';
 
 function settingsSection(title: string, ...children: Node[]): HTMLElement {
   return h(
@@ -647,6 +647,41 @@ export function openSettingsDialog(app: App): ModalHandle {
     });
   });
 
+  const blossomInput = h('input', {
+    class: 'field__input',
+    type: 'url',
+    value: app.store.settings.blossomServer,
+    placeholder: 'https://blossom.example.com',
+    spellcheck: false,
+    autocomplete: 'off',
+    'data-testid': 'blossom-server',
+  });
+  const blossomError = h('p', { class: 'form-error' });
+  const saveBlossom = (): void => {
+    const value = blossomInput.value.trim().replace(/\/+$/, '');
+    if (!/^https?:\/\/[^\s]+$/i.test(value)) {
+      blossomError.textContent = 'Нужен адрес вида https://blossom.example.com';
+      return;
+    }
+    blossomError.textContent = '';
+    app.store.setSettings({ blossomServer: value.slice(0, 300) });
+    toast('Blossom-сервер сохранён', { tone: 'success' });
+  };
+  blossomInput.addEventListener('change', saveBlossom);
+  blossomInput.addEventListener('blur', saveBlossom);
+  const blossomBox = h(
+    'div',
+    { class: 'blossom-box' },
+    h('label', { class: 'field__label', text: 'Blossom-сервер для файлов больше 8 МБ' }),
+    h('div', { class: 'field' }, blossomInput),
+    blossomError,
+    h(
+      'p',
+      { class: 'settings__note' },
+      'Файлы шифруются на устройстве по частям и загружаются на выбранный публичный Blossom-сервер. Plexus не хранит их у себя. Бесплатные серверы обычно ограничивают размер (часто 100 МБ), поэтому для файлов около 1 ГБ нужен свой или платный Blossom.',
+    ),
+  );
+
   const relaysBox = h('div', { class: 'relays' });
   const relayInput = h('input', {
     class: 'field__input',
@@ -960,6 +995,7 @@ export function openSettingsDialog(app: App): ModalHandle {
         { class: 'settings__note' },
         'Plexus не имеет своих серверов. Сообщения и синхронизация передаются через публичные relay-узлы в зашифрованном виде — они видят только шифротекст.',
       ),
+      blossomBox,
       relaysBox,
       h('div', { class: 'relay-add' }, relayInput, h('button', { class: 'btn btn--secondary', type: 'button', onclick: addRelay }, 'Добавить')),
       relayError,

@@ -7,6 +7,111 @@ let dbPromise: Promise<IDBDatabase | null> | null = null;
 const memoryChunks = new Map<string, Map<number, { bytes: Uint8Array; total: number; mime: string }>>();
 const memoryBlobs = new Map<string, Blob>();
 const objectUrls = new Map<string, string>();
+const largeFiles = new Map<string, File>();
+const MEDIA_DIR = 'plexus-media';
+
+async function mediaDirectory(create: boolean): Promise<FileSystemDirectoryHandle | null> {
+  if (typeof navigator === 'undefined' || !navigator.storage?.getDirectory) return null;
+  try {
+    const root = await navigator.storage.getDirectory();
+    return await root.getDirectoryHandle(MEDIA_DIR, { create });
+  } catch {
+    return null;
+  }
+}
+
+export async function storeLargeFile(id: string, file: File): Promise<void> {
+  largeFiles.set(id, file);
+}
+
+export async function getLargeFile(id: string): Promise<File | null> {
+  const cached = largeFiles.get(id);
+  if (cached) return cached;
+  const dir = await mediaDirectory(false);
+  if (!dir) return null;
+  try {
+    const handle = await dir.getFileHandle(id);
+    const file = await handle.getFile();
+    largeFiles.set(id, file);
+    return file;
+  } catch {
+    return null;
+  }
+}
+
+export interface LargeFileWriter {
+  write: (bytes: Uint8Array) => Promise<void>;
+  close: () => Promise<File>;
+  abort: () => Promise<void>;
+}
+
+export async function createLargeFileWriter(
+  id: string,
+  mime: string,
+  memoryFallbackLimit = 32 * 1024 * 1024,
+): Promise<LargeFileWriter> {
+  const dir = await mediaDirectory(true);
+  if (dir) {
+    const handle = await dir.getFileHandle(id, { create: true });
+    const writable = await handle.createWritable();
+    return {
+      write: async (bytes) => {
+        await writable.write(bytes as unknown as BufferSource);
+      },
+      close: async () => {
+        await writable.close();
+        const file = await handle.getFile();
+        largeFiles.set(id, file);
+        return file;
+      },
+      abort: async () => {
+        try {
+          await writable.abort();
+        } catch {
+          /* already closed */
+        }
+        try {
+          await dir.removeEntry(id);
+        } catch {
+          /* ignore */
+        }
+        largeFiles.delete(id);
+      },
+    };
+  }
+
+  let size = 0;
+  const parts: BlobPart[] = [];
+  return {
+    write: async (bytes) => {
+      size += bytes.byteLength;
+      if (size > memoryFallbackLimit) {
+        throw new Error('Браузер не поддерживает потоковое хранилище для больших файлов.');
+      }
+      parts.push(bytes as unknown as BlobPart);
+    },
+    close: async () => {
+      const file = new File(parts, `plexus-${id}`, { type: mime });
+      largeFiles.set(id, file);
+      return file;
+    },
+    abort: async () => {
+      parts.length = 0;
+      largeFiles.delete(id);
+    },
+  };
+}
+
+async function deleteLargeFile(id: string): Promise<void> {
+  largeFiles.delete(id);
+  const dir = await mediaDirectory(false);
+  if (!dir) return;
+  try {
+    await dir.removeEntry(id);
+  } catch {
+    /* file may not exist */
+  }
+}
 
 function openDb(): Promise<IDBDatabase | null> {
   if (dbPromise) return dbPromise;
@@ -84,6 +189,7 @@ export async function deleteMedia(id: string): Promise<void> {
   objectUrls.delete(id);
   memoryBlobs.delete(id);
   memoryChunks.delete(id);
+  await deleteLargeFile(id);
   const db = await openDb();
   if (!db) return;
   try {
@@ -111,6 +217,15 @@ export async function clearMediaStore(): Promise<void> {
   objectUrls.clear();
   memoryChunks.clear();
   memoryBlobs.clear();
+  largeFiles.clear();
+  try {
+    if (typeof navigator !== 'undefined' && navigator.storage?.getDirectory) {
+      const root = await navigator.storage.getDirectory();
+      await root.removeEntry(MEDIA_DIR, { recursive: true });
+    }
+  } catch {
+    /* OPFS may be unavailable */
+  }
   const db = dbPromise ? await dbPromise : null;
   db?.close();
   dbPromise = null;
@@ -139,6 +254,8 @@ export async function storeBlob(id: string, blob: Blob): Promise<void> {
 export async function getBlob(id: string): Promise<Blob | null> {
   const cached = memoryBlobs.get(id);
   if (cached) return cached;
+  const large = await getLargeFile(id);
+  if (large) return large;
   const db = await openDb();
   if (!db) return null;
   try {
@@ -239,7 +356,7 @@ async function finalize(id: string, total: number, db: IDBDatabase): Promise<voi
 }
 
 export async function hasBlob(id: string): Promise<boolean> {
-  if (memoryBlobs.has(id)) return true;
+  if (memoryBlobs.has(id) || largeFiles.has(id)) return true;
   const db = await openDb();
   if (!db) return false;
   try {
@@ -257,5 +374,6 @@ export function formatBytes(size: number): string {
   if (!Number.isFinite(size) || size <= 0) return '0 Б';
   if (size < 1024) return `${Math.round(size)} Б`;
   if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} КБ`;
-  return `${(size / 1024 / 1024).toFixed(1)} МБ`;
+  if (size < 1024 * 1024 * 1024) return `${(size / 1024 / 1024).toFixed(1)} МБ`;
+  return `${(size / 1024 / 1024 / 1024).toFixed(2)} ГБ`;
 }

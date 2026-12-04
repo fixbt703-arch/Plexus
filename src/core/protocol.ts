@@ -22,8 +22,12 @@ export const USERNAME_D_PREFIX = 'plexus:user:';
 export const SYNC_D_TAG = 'plexus:sync';
 export const MAX_MESSAGE_LENGTH = 4096;
 export const MEDIA_CHUNK_SIZE = 30_000;
-export const MAX_ATTACHMENT_BYTES = 8 * 1024 * 1024;
+/** Relay chunks stay small; files above this use encrypted Blossom storage. */
+export const RELAY_ATTACHMENT_BYTES = 8 * 1024 * 1024;
+export const MAX_ATTACHMENT_BYTES = 1024 * 1024 * 1024;
 export const MAX_ATTACHMENT_CHUNKS = 400;
+export const REMOTE_PART_BYTES = 4 * 1024 * 1024;
+export const MAX_REMOTE_PARTS = 400;
 
 export type AckState = 'delivered' | 'read';
 
@@ -236,6 +240,45 @@ function parseAttachment(value: unknown): AttachmentMeta | null {
       : undefined;
   const finite = (input: unknown): number | undefined =>
     typeof input === 'number' && Number.isFinite(input) && input >= 0 ? Math.round(input) : undefined;
+  let remote: AttachmentMeta['remote'];
+  if (value.remote !== undefined) {
+    if (
+      !isObject(value.remote) ||
+      typeof value.remote.server !== 'string' ||
+      !/^https?:\/\//i.test(value.remote.server) ||
+      value.remote.server.length > 300 ||
+      typeof value.remote.key !== 'string' ||
+      !/^[A-Za-z0-9+/=]{20,100}$/.test(value.remote.key) ||
+      !Array.isArray(value.remote.parts) ||
+      value.remote.parts.length !== value.chunks ||
+      value.remote.parts.length > MAX_REMOTE_PARTS
+    ) {
+      return null;
+    }
+    const parts: Array<{ url: string; iv: string; size: number }> = [];
+    for (const part of value.remote.parts) {
+      if (
+        !isObject(part) ||
+        typeof part.url !== 'string' ||
+        !/^https?:\/\//i.test(part.url) ||
+        part.url.length > 2048 ||
+        typeof part.iv !== 'string' ||
+        !/^[A-Za-z0-9+/=]{12,40}$/.test(part.iv) ||
+        typeof part.size !== 'number' ||
+        !Number.isFinite(part.size) ||
+        part.size <= 0 ||
+        part.size > REMOTE_PART_BYTES + 64
+      ) {
+        return null;
+      }
+      parts.push({ url: part.url, iv: part.iv, size: Math.round(part.size) });
+    }
+    remote = {
+      server: value.remote.server,
+      key: value.remote.key,
+      parts,
+    };
+  }
   return {
     id: value.id,
     kind,
@@ -247,6 +290,7 @@ function parseAttachment(value: unknown): AttachmentMeta | null {
     width: finite(value.width),
     height: finite(value.height),
     duration: finite(value.duration),
+    remote,
   };
 }
 

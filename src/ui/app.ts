@@ -17,6 +17,8 @@ import type { GroupCallSnapshot } from '../core/groupCall';
 import { ACCENT_PALETTES, Store } from '../core/store';
 import { decodeNsec, publicKeyFromSecret, wipeConversationKeys } from '../core/crypto';
 import { clearMediaStore } from '../core/media';
+import { downloadRemoteFile } from '../core/blossom';
+import { MAX_ATTACHMENT_BYTES, RELAY_ATTACHMENT_BYTES } from '../core/protocol';
 import {
   disableProtection,
   enableProtection,
@@ -59,11 +61,12 @@ import {
 } from './dialogs';
 import { avatarEl, brandMark } from './brand';
 import { icon } from './icons';
+import { renderMarkdown } from './markdown';
 import { closeAllModals, confirmDialog, hasOpenModal, openModal } from './modal';
 import { formatBytes, getBlob, getObjectUrl } from '../core/media';
 import { buildEmojiPicker } from './emoji';
 import { playSound, unlockSound } from './sound';
-import { toast, toastError } from './toast';
+import { progressToast, toast, toastError } from './toast';
 
 interface ShellEls {
   shell: HTMLElement;
@@ -119,35 +122,6 @@ function hexToRgba(hex: string, alpha: number): string {
   const green = (number >> 8) & 255;
   const blue = number & 255;
   return `rgba(${red}, ${green}, ${blue}, ${alpha})`;
-}
-
-function linkify(text: string): DocumentFragment {
-  const fragment = document.createDocumentFragment();
-  const pattern = /(https?:\/\/[^\s<]+|www\.[^\s<]+)/gi;
-  let last = 0;
-  let match: RegExpExecArray | null;
-  while ((match = pattern.exec(text))) {
-    let raw = match[0];
-    let trailing = '';
-    while (/[.,!?;:)]$/.test(raw)) {
-      trailing = raw.slice(-1) + trailing;
-      raw = raw.slice(0, -1);
-    }
-    if (match.index > last) fragment.append(text.slice(last, match.index));
-    fragment.append(
-      h('a', {
-        class: 'msg__link',
-        href: /^https?:\/\//i.test(raw) ? raw : `https://${raw}`,
-        target: '_blank',
-        rel: 'noopener noreferrer nofollow',
-        text: raw,
-      }),
-    );
-    if (trailing) fragment.append(trailing);
-    last = match.index + match[0].length;
-  }
-  if (last < text.length) fragment.append(text.slice(last));
-  return fragment;
 }
 
 function statusNode(status: MessageStatus): HTMLElement | null {
@@ -1302,7 +1276,7 @@ export class App {
     }
     if (message.text) {
       const text = h('div', { class: 'msg__text' });
-      text.append(linkify(message.text));
+      text.append(renderMarkdown(message.text));
       bubble.append(text);
     }
 
@@ -1386,7 +1360,12 @@ export class App {
         ? null
         : h('span', { class: 'attachment__hint', text: 'Загрузка фото…' });
       void getObjectUrl(attachment.id).then((url) => {
-        if (!url) return;
+        if (!url) {
+          if (attachment.remote) {
+            box.replaceChildren(this.remoteAttachmentCard(attachment, 'Скачать фото', attachment.thumb));
+          }
+          return;
+        }
         image.src = url;
         image.classList.remove('is-waiting');
         hint?.remove();
@@ -1410,7 +1389,14 @@ export class App {
       );
       box.append(holder);
       void getObjectUrl(attachment.id).then((url) => {
-        if (!url) return;
+        if (!url) {
+          if (attachment.remote) {
+            holder.replaceWith(
+              this.remoteAttachmentCard(attachment, 'Скачать видео', attachment.thumb),
+            );
+          }
+          return;
+        }
         const video = h('video', {
           class: 'attachment__video',
           src: url,
@@ -1434,7 +1420,12 @@ export class App {
         ),
       );
       void getObjectUrl(attachment.id).then((url) => {
-        if (!url) return;
+        if (!url) {
+          if (attachment.remote) {
+            box.replaceChildren(this.remoteAttachmentCard(attachment, 'Скачать голосовое'));
+          }
+          return;
+        }
         const audio = h('audio', {
           class: 'attachment__audio',
           src: url,
@@ -1447,6 +1438,10 @@ export class App {
       return box;
     }
 
+    const sizeLabel = h('span', {
+      class: 'attachment__file-size',
+      text: formatBytes(attachment.size),
+    });
     const download = h(
       'button',
       {
@@ -1454,7 +1449,10 @@ export class App {
         type: 'button',
         'aria-label': 'Скачать файл',
         onclick: async () => {
-          const blob = await getBlob(attachment.id);
+          let blob = await getBlob(attachment.id);
+          if (!blob && attachment.remote) {
+            blob = await this.downloadRemoteAttachment(attachment, sizeLabel, download);
+          }
           if (!blob) {
             toastError('Файл ещё не загружен.');
             return;
@@ -1478,12 +1476,88 @@ export class App {
           'span',
           { class: 'attachment__file-text' },
           h('span', { class: 'attachment__file-name', text: attachment.name }),
-          h('span', { class: 'attachment__file-size', text: formatBytes(attachment.size) }),
+          sizeLabel,
         ),
         download,
       ),
     );
     return box;
+  }
+
+  private remoteAttachmentCard(
+    attachment: AttachmentMeta,
+    label: string,
+    thumb?: string,
+  ): HTMLElement {
+    const progress = h('span', { class: 'attachment__remote-note', text: 'Файл в Blossom' });
+    const button = h(
+      'button',
+      {
+        class: 'btn btn--secondary btn--sm attachment__remote-btn',
+        type: 'button',
+        onclick: async () => {
+          if (button.disabled) return;
+          button.disabled = true;
+          button.textContent = 'Скачивание…';
+          const file = await this.downloadRemoteAttachment(attachment, progress);
+          if (file) {
+            window.dispatchEvent(new CustomEvent('plexus-media-ready', { detail: { id: attachment.id } }));
+          } else {
+            button.disabled = false;
+            button.textContent = label;
+          }
+        },
+      },
+      label,
+    );
+    return h(
+      'div',
+      { class: 'attachment__remote' },
+      thumb
+        ? h('img', { class: 'attachment__remote-thumb', src: thumb, alt: '' })
+        : h('span', { class: 'attachment__big-icon', html: icon(attachment.kind === 'video' ? 'video' : attachment.kind === 'voice' ? 'mic' : 'file', 28) }),
+      h(
+        'div',
+        { class: 'attachment__remote-text' },
+        h('span', { class: 'attachment__remote-name', text: attachment.name }),
+        h('span', { class: 'attachment__remote-size', text: formatBytes(attachment.size) }),
+        progress,
+      ),
+      button,
+    );
+  }
+
+  private async downloadRemoteAttachment(
+    attachment: AttachmentMeta,
+    progressEl?: HTMLElement,
+    button?: HTMLButtonElement,
+  ): Promise<File | null> {
+    if (!attachment.remote) return null;
+    try {
+      if (button) button.disabled = true;
+      const file = await downloadRemoteFile(
+        attachment.remote,
+        attachment.mime,
+        attachment.id,
+        (done, total) => {
+          if (progressEl) {
+            progressEl.textContent = `Скачано ${Math.round((done / Math.max(1, total)) * 100)}%`;
+          }
+        },
+      );
+      if (progressEl) progressEl.textContent = 'Готово';
+      return file;
+    } catch (error) {
+      if (progressEl) {
+        progressEl.textContent = 'Ошибка загрузки';
+      }
+      toastError(
+        error instanceof Error
+          ? error.message.slice(0, 180)
+          : 'Не удалось скачать файл с Blossom-сервера.',
+      );
+      return null;
+    }
   }
 
   private restoreMediaElement(media: HTMLMediaElement, id: string): void {
@@ -1671,8 +1745,8 @@ export class App {
 
   private async prepareAttachment(file: File, token: number): Promise<void> {
     if (!file.size) return;
-    if (file.size > 8 * 1024 * 1024) {
-      toastError('Файл слишком большой. Сейчас лимит — 8 МБ.');
+    if (file.size > MAX_ATTACHMENT_BYTES) {
+      toastError('Файл слишком большой. Максимальный размер — 1 ГБ.');
       return;
     }
     const kind: AttachmentKind = file.type.startsWith('image/')
@@ -1686,7 +1760,7 @@ export class App {
     let width: number | undefined;
     let height: number | undefined;
     let duration: number | undefined;
-    if (kind === 'image') {
+    if (kind === 'image' && file.size <= 64 * 1024 * 1024) {
       try {
         const bitmap = await createImageBitmap(file);
         width = bitmap.width;
@@ -1848,6 +1922,8 @@ export class App {
     this.autosize();
     if (this.store.settings.sound) playSound('send');
     this.stickToBottom = true;
+    const large = pending.file.size > RELAY_ATTACHMENT_BYTES;
+    const progress = large ? progressToast('Загрузка файла на Blossom…') : null;
     try {
       const message = await messenger.sendAttachment(chatId, pending.file, pending.kind, {
         name: pending.kind === 'voice' ? 'Голосовое сообщение' : pending.file.name,
@@ -1856,13 +1932,21 @@ export class App {
         height: pending.height,
         duration: pending.duration,
         caption,
+        onProgress: (done, total) => {
+          const percent = Math.round((done / Math.max(1, total)) * 100);
+          progress?.update(`Загрузка файла: ${percent}% (${done}/${total})`);
+        },
       });
       if (!message) {
         this.stickToBottom = false;
-        toastError('Не удалось отправить вложение.');
+        progress?.close();
+        toastError('Не удалось отправить вложение. Проверьте Blossom-сервер в настройках.');
+      } else {
+        progress?.close('Файл загружен');
       }
     } catch {
       this.stickToBottom = false;
+      progress?.close();
       toastError('Не удалось отправить вложение.');
     }
     requestAnimationFrame(() => this.scrollToBottom(false));
