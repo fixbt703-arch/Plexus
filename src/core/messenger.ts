@@ -343,7 +343,6 @@ export class Messenger {
     };
     this.store.addMessage(message);
     this.emit({ type: 'messages', chatId });
-    this.emit({ type: 'contacts' });
     void this.transmit(chatId, message);
     return message;
   }
@@ -577,7 +576,6 @@ export class Messenger {
     };
     this.store.addMessage(message);
     this.emit({ type: 'messages', chatId: contact.pk });
-    this.emit({ type: 'contacts' });
     void this.transmitGroup(contact, message);
     return message;
   }
@@ -676,7 +674,6 @@ export class Messenger {
     };
     this.store.addMessage(message);
     this.emit({ type: 'messages', chatId });
-    this.emit({ type: 'contacts' });
 
     const wire: WireMessage = {
       v: 1,
@@ -786,7 +783,6 @@ export class Messenger {
     };
     this.store.addMessage(message);
     this.emit({ type: 'messages', chatId: contact.pk });
-    this.emit({ type: 'contacts' });
 
     const payload: GroupMessageWire = {
       v: 1,
@@ -1162,13 +1158,11 @@ export class Messenger {
   clearChat(chatId: string): void {
     this.store.clearMessages(chatId);
     this.emit({ type: 'messages', chatId });
-    this.emit({ type: 'contacts' });
   }
 
   deleteLocal(chatId: string, ids: string[]): void {
     if (this.store.deleteMessages(chatId, ids)) {
       this.emit({ type: 'messages', chatId });
-      this.emit({ type: 'contacts' });
     }
   }
 
@@ -1212,7 +1206,6 @@ export class Messenger {
     if (unread > 0) {
       this.store.markRead(chatId);
       this.emit({ type: 'unread', chatId });
-      this.emit({ type: 'contacts' });
     }
     if (this.store.getContact(chatId)?.group) return;
     if (!incoming.length || !this.store.settings.readReceipts) return;
@@ -1454,7 +1447,6 @@ export class Messenger {
     if (wire.t === 'delete') {
       if (this.store.deleteMessages(peer, wire.ids)) {
         this.emit({ type: 'messages', chatId: peer });
-        this.emit({ type: 'contacts' });
       }
       return;
     }
@@ -1504,7 +1496,6 @@ export class Messenger {
       if (!pending!.size) this.pendingAcks.delete(peer);
     }
     this.emit({ type: 'messages', chatId: peer });
-    this.emit({ type: 'contacts' });
   }
 
   private applySync(wire: WireSync): void {
@@ -1732,7 +1723,6 @@ export class Messenger {
       );
       this.scheduleAckFlush();
       this.emit({ type: 'messages', chatId: peer });
-      this.emit({ type: 'contacts' });
       this.options.onIncoming?.({
         chatId: peer,
         message,
@@ -2132,7 +2122,6 @@ export class Messenger {
       this.store.markRead(contact.pk);
     }
     this.emit({ type: 'messages', chatId: contact.pk });
-    this.emit({ type: 'contacts' });
     this.options.onIncoming?.({ chatId: contact.pk, message, contact });
   }
 

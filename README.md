@@ -1,4 +1,4 @@
-# Plexus 1.0.2
+# Plexus 1.0.3
 
 **Мессенджер без серверов Plexus. Автообновление через GitHub, групповые медиа и настройки групп.**
 
@@ -28,6 +28,13 @@ Plexus — Windows-приложение и веб-версия в одном HTM
 - Резервный код восстановления и вход по ключу доступа.
 - Базовые функции: личные чаты, ответы, удаление у себя и у всех, статусы доставки и прочтения, присутствие, поиск, офлайн-очередь и сохранение истории.
 
+## Исправлено в 1.0.3
+
+- Отправка сообщения больше не перерисовывает весь список чата: новые сообщения добавляются в конец, существующие DOM-узлы (включая видео) сохраняются.
+- Боковая панель обновляет только строку изменённого чата, а не весь список.
+- Удаление сообщения не уводит прокрутку в середину: если вы были внизу или удаляете последнее сообщение, чат остаётся прижатым к низу.
+- Убраны лишние повторные обновления списка контактов при отправке.
+
 ## Исправлено в 1.0.2
 
 - Видео и аудио больше не пересоздаются при обновлении статуса сообщения: воспроизведение не сбрасывается и не мигает.
@@ -56,13 +63,13 @@ Plexus — Windows-приложение и веб-версия в одном HTM
 
 ## Быстрый старт
 
-1. [Скачайте последний релиз](https://github.com/fixbt703-arch/Plexus/releases/latest): `Plexus-1.0.2-portable.exe` (около 106 МБ, Windows 10/11 x64).
+1. [Скачайте последний релиз](https://github.com/fixbt703-arch/Plexus/releases/latest): `Plexus-1.0.3-portable.exe` (около 106 МБ, Windows 10/11 x64).
 2. Запустите двойным кликом — установка не нужна.
 3. Создайте профиль.
 4. Нажмите карандаш в левом верхнем углу, введите `@username` друга (или свой — чтобы вас нашли).
 5. Друг открывает Plexus → «Добавить друга» → вводит ваш `@username`.
 
-Есть и обычный установщик: [Plexus-Setup-1.0.2.exe](https://github.com/fixbt703-arch/Plexus/releases/latest).
+Есть и обычный установщик: [Plexus-Setup-1.0.3.exe](https://github.com/fixbt703-arch/Plexus/releases/latest).
 
 > **Windows SmartScreen.** Файл не подписан коммерческим сертификатом. При первом запуске нажмите «Подробнее» → «Выполнить в любом случае». Целостность проверяется по `release/SHA256SUMS.txt`.
 
@@ -130,8 +137,8 @@ npm run dev            # разработка в браузере
 npm run build          # dist/index.html
 npm run icon           # build/icon.png + build/icon.ico
 npm run electron       # запуск Electron из dist
-npm run dist:portable  # release/Plexus-1.0.2-portable.exe
-npm run dist:installer # release/Plexus-Setup-1.0.2.exe
+npm run dist:portable  # release/Plexus-1.0.3-portable.exe
+npm run dist:installer # release/Plexus-Setup-1.0.3.exe
 npm run dist:win       # portable + installer
 npm run release:web    # web/Plexus.html + SHA256SUMS.txt
 ```
@@ -164,3 +171,4 @@ web/               одностраничная веб-версия
 ## Лицензия
 
 MIT.
+

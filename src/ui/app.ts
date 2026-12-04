@@ -695,6 +695,28 @@ export class App {
     this.els.chatList.replaceChildren(fragment);
   }
 
+  private refreshChatListForMessage(chatId: string): void {
+    if (this.searchQuery || this.els.chatList.querySelector('.sidebar-empty')) {
+      this.renderChatList();
+      return;
+    }
+    const contact = this.store.getContact(chatId);
+    const existing = this.els.chatList.querySelector<HTMLElement>(
+      `[data-testid="chat-row"][data-pk="${escapeSelector(chatId)}"]`,
+    );
+    if (!contact || !existing) {
+      this.renderChatList();
+      return;
+    }
+    const fresh = this.chatRow(contact);
+    existing.replaceWith(fresh);
+    const index = this.store.chatList().findIndex((item) => item.pk === chatId);
+    if (index >= 0) {
+      const child = this.els.chatList.children[index];
+      if (child !== fresh) this.els.chatList.insertBefore(fresh, child ?? null);
+    }
+  }
+
   private filteredContacts(): Contact[] {
     const query = this.searchQuery.trim().toLowerCase();
     if (!query) return this.store.chatList();
@@ -1071,7 +1093,68 @@ export class App {
       this.renderedChat === this.activeChat &&
       this.messageNodes.size > 0 &&
       Array.from(this.renderedIds).every((id) => visibleIds.has(id));
+    const previousOrder = Array.from(this.renderedIds);
+    const appendOnly =
+      this.renderedChat === this.activeChat &&
+      !initial &&
+      previousOrder.length > 0 &&
+      previousOrder.length < visible.length &&
+      this.messageNodes.size === previousOrder.length &&
+      previousOrder.every((id, index) => visible[index]?.id === id);
     const nextMessageNodes = new Map<string, HTMLElement>();
+
+    if (appendOnly) {
+      const firstNew = visible[previousOrder.length];
+      const lastOld = visible[previousOrder.length - 1];
+      const lastOldNode = this.messageNodes.get(lastOld.id);
+      if (lastOldNode) {
+        lastOldNode.classList.toggle(
+          'msg--tail',
+          firstNew.dir !== lastOld.dir ||
+            !isSameDay(firstNew.ts, lastOld.ts) ||
+            firstNew.ts - lastOld.ts > 5 * 60_000,
+        );
+      }
+      for (const [id, node] of this.messageNodes) nextMessageNodes.set(id, node);
+      const additions = document.createDocumentFragment();
+      let previousMessage: Message | null = lastOld;
+      for (let index = previousOrder.length; index < visible.length; index++) {
+        const message = visible[index];
+        if (!previousMessage || !isSameDay(previousMessage.ts, message.ts)) {
+          additions.append(
+            h(
+              'div',
+              { class: 'day' },
+              h('span', { class: 'day__label', text: formatDayLabel(message.ts) }),
+            ),
+          );
+        }
+        const next = visible[index + 1];
+        const groupEnds =
+          !next ||
+          next.dir !== message.dir ||
+          !isSameDay(next.ts, message.ts) ||
+          next.ts - message.ts > 5 * 60_000;
+        const node = this.messageNode(message, groupEnds, options.animate ?? true, contact);
+        nextMessageNodes.set(message.id, node);
+        additions.append(node);
+        previousMessage = message;
+      }
+      el.append(additions);
+      this.renderedIds = new Set(visible.map((message) => message.id));
+      this.messageNodes = nextMessageNodes;
+      this.renderedChat = this.activeChat;
+      if (!nearBottom && newIds.length) this.scrollBadge += newIds.length;
+      if (this.stickToBottom || nearBottom || options.stick) {
+        el.scrollTop = el.scrollHeight;
+        this.stickToBottom = false;
+        this.scrollBadge = 0;
+      } else {
+        el.scrollTop = previousTop;
+      }
+      this.updateScrollButton();
+      return;
+    }
 
     const fragment = document.createDocumentFragment();
     if (all.length > visible.length) {
@@ -3286,7 +3369,11 @@ export class App {
             message: 'Сообщение исчезнет у вас и у собеседника.',
             confirmLabel: 'Удалить',
           });
-          if (confirmed) this.messenger?.deleteForEveryone(chatId, [message.id]);
+          if (confirmed) {
+            const last = this.store.getLastMessage(chatId)?.id === message.id;
+            if (last || this.isNearBottom()) this.stickToBottom = true;
+            this.messenger?.deleteForEveryone(chatId, [message.id]);
+          }
         },
       });
     }
@@ -3294,7 +3381,11 @@ export class App {
       label: 'Удалить у себя',
       iconName: 'trash',
       danger: true,
-      onClick: () => this.messenger?.deleteLocal(chatId, [message.id]),
+      onClick: () => {
+        const last = this.store.getLastMessage(chatId)?.id === message.id;
+        if (last || this.isNearBottom()) this.stickToBottom = true;
+        this.messenger?.deleteLocal(chatId, [message.id]);
+      },
     });
     this.openMenu(items, x, y);
   }
@@ -3394,7 +3485,7 @@ export class App {
           this.updateChatHeader();
           this.renderReplyBar();
         }
-        this.renderChatList();
+        this.refreshChatListForMessage(update.chatId);
         this.updateTitle();
         break;
       }
@@ -3405,7 +3496,8 @@ export class App {
         break;
       }
       case 'unread': {
-        this.renderChatList();
+        if (update.chatId) this.refreshChatListForMessage(update.chatId);
+        else this.renderChatList();
         this.updateTitle();
         break;
       }

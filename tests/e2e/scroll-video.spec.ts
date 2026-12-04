@@ -112,6 +112,15 @@ test('sent messages scroll to bottom and playing video survives read-status upda
     if (video) video.dataset.probe = 'keep';
   });
 
+  await pageB.fill('[data-testid="composer-input"]', 'ещё одно');
+  await pageB.press('[data-testid="composer-input"]', 'Enter');
+  await expect(pageB.locator('.msg--out')).toHaveCount(27, { timeout: 20_000 });
+  expect(
+    await pageB.evaluate(() => {
+      return document.querySelector<HTMLElement>('.attachment__video')?.dataset.probe === 'keep';
+    }),
+  ).toBe(true);
+
   await pageA.locator('[data-testid="chat-row"]').first().click();
   await pageA.waitForSelector('.chat');
   await expect(pageB.locator('.msg--out .msg__status').last()).toHaveAttribute(
@@ -123,6 +132,18 @@ test('sent messages scroll to bottom and playing video survives read-status upda
     return document.querySelector<HTMLElement>('.attachment__video')?.dataset.probe === 'keep';
   });
   expect(sameVideoNode).toBe(true);
+
+  await pageB.locator('.msg--out').last().click({ button: 'right' });
+  await pageB.locator('.popover__item').filter({ hasText: 'Удалить у себя' }).click();
+  await expect(pageB.locator('.msg--out')).toHaveCount(26, { timeout: 10_000 });
+  await expect(pageB.locator('.attachment__video')).toBeVisible();
+  await expect
+    .poll(() =>
+      pageB.locator('.messages').evaluate((element) => {
+        return element.scrollHeight - element.scrollTop - element.clientHeight;
+      }),
+    )
+    .toBeLessThan(24);
 
   await contextA.close();
   await contextB.close();
