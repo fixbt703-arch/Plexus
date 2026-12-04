@@ -151,6 +151,7 @@ function linkify(text: string): DocumentFragment {
 }
 
 function statusNode(status: MessageStatus): HTMLElement | null {
+
   if (status === 'sending') {
     return h('span', { class: 'msg__status is-sending', title: 'Отправляется', html: icon('clock', 14) });
   }
@@ -176,6 +177,7 @@ export class App {
   private replyTo: string | null = null;
   private renderedChat: string | null = null;
   private renderedIds = new Set<string>();
+  private messageNodes = new Map<string, HTMLElement>();
   private visibleLimit = 200;
   private scrollBadge = 0;
 
@@ -211,6 +213,7 @@ export class App {
   private recordingStarting = false;
   private attachmentPrepareToken = 0;
   private mediaPlayback = new Map<string, { time: number; playing: boolean }>();
+  private stickToBottom = false;
   private recordingCancelled = false;
   private updateStatus: UpdateStatus | null = null;
   private updateNotifiedVersion = '';
@@ -1063,6 +1066,12 @@ export class App {
     for (const message of visible) {
       if (!this.renderedIds.has(message.id)) newIds.push(message.id);
     }
+    const visibleIds = new Set(visible.map((message) => message.id));
+    const canReuse =
+      this.renderedChat === this.activeChat &&
+      this.messageNodes.size > 0 &&
+      Array.from(this.renderedIds).every((id) => visibleIds.has(id));
+    const nextMessageNodes = new Map<string, HTMLElement>();
 
     const fragment = document.createDocumentFragment();
     if (all.length > visible.length) {
@@ -1109,7 +1118,16 @@ export class App {
         !isSameDay(next.ts, message.ts) ||
         next.ts - message.ts > 5 * 60_000;
       const animate = !initial && (options.animate ?? true) && newIds.includes(message.id);
-      fragment.append(this.messageNode(message, groupEnds, animate, contact));
+      let row = canReuse ? this.messageNodes.get(message.id) : undefined;
+      if (row) {
+        row.classList.toggle('msg--tail', groupEnds);
+        row.classList.toggle('msg--group', Boolean(contact.group && message.dir !== 'out'));
+        this.refreshMessageNodeStatus(row, contact.pk, message);
+      } else {
+        row = this.messageNode(message, groupEnds, animate, contact);
+      }
+      nextMessageNodes.set(message.id, row);
+      fragment.append(row);
       previous = message;
     });
 
@@ -1130,15 +1148,17 @@ export class App {
       if (id) this.restoreMediaElement(media, id);
     });
     this.renderedIds = new Set(visible.map((message) => message.id));
+    this.messageNodes = nextMessageNodes;
     this.renderedChat = this.activeChat;
 
     if (!initial && !nearBottom && newIds.length) {
       this.scrollBadge += newIds.length;
     }
 
-    const stick = options.stick || initial || nearBottom;
+    const stick = options.stick || initial || nearBottom || this.stickToBottom;
     if (stick) {
       el.scrollTop = el.scrollHeight;
+      this.stickToBottom = false;
       this.scrollBadge = 0;
     } else if (options.keepScroll) {
       el.scrollTop = previousTop + (el.scrollHeight - previousHeight);
@@ -1211,14 +1231,7 @@ export class App {
     if (outgoing) {
       const status = statusNode(message.status);
       if (status) {
-        if (message.status === 'failed') {
-          status.addEventListener('click', (event) => {
-            event.stopPropagation();
-            const retried = this.messenger?.retryMessage(chatId, message.id);
-            if (retried) toast('Повторяем отправку…', { iconName: 'clock' });
-            else toastError('Это вложение нужно отправить заново.');
-          });
-        }
+        this.bindStatusRetry(status, chatId, message);
         meta.append(status);
       }
     }
@@ -1425,6 +1438,44 @@ export class App {
   private formatDuration(seconds: number): string {
     const total = Math.max(0, Math.round(seconds));
     return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
+  }
+
+  private bindStatusRetry(node: HTMLElement, chatId: string, message: Message): void {
+    if (message.status !== 'failed') return;
+    node.addEventListener('click', (event) => {
+      event.stopPropagation();
+      const retried = this.messenger?.retryMessage(chatId, message.id);
+      if (retried) toast('Повторяем отправку…', { iconName: 'clock' });
+      else toastError('Это вложение нужно отправить заново.');
+    });
+  }
+
+  private refreshMessageNodeStatus(row: HTMLElement, chatId: string, message: Message): void {
+    if (message.dir !== 'out') return;
+    const meta = row.querySelector<HTMLElement>('.msg__meta');
+    if (!meta) return;
+    const current = meta.querySelector<HTMLElement>('.msg__status');
+    const next = statusNode(message.status);
+    if (!next) return;
+    if (
+      current &&
+      current.className === next.className &&
+      current.getAttribute('title') === next.getAttribute('title')
+    ) {
+      return;
+    }
+    this.bindStatusRetry(next, chatId, message);
+    if (current) current.replaceWith(next);
+    else meta.append(next);
+  }
+
+  private refreshMessageStatuses(chatId: string): void {
+    if (!this.messagesEl) return;
+    for (const message of this.store.getMessages(chatId)) {
+      if (message.dir !== 'out') continue;
+      const row = this.messageNodes.get(message.id);
+      if (row) this.refreshMessageNodeStatus(row, chatId, message);
+    }
   }
 
   private scrollToMessage(id: string): void {
@@ -1713,6 +1764,7 @@ export class App {
     this.updateSendState();
     this.autosize();
     if (this.store.settings.sound) playSound('send');
+    this.stickToBottom = true;
     try {
       const message = await messenger.sendAttachment(chatId, pending.file, pending.kind, {
         name: pending.kind === 'voice' ? 'Голосовое сообщение' : pending.file.name,
@@ -1722,11 +1774,15 @@ export class App {
         duration: pending.duration,
         caption,
       });
-      if (!message) toastError('Не удалось отправить вложение.');
+      if (!message) {
+        this.stickToBottom = false;
+        toastError('Не удалось отправить вложение.');
+      }
     } catch {
+      this.stickToBottom = false;
       toastError('Не удалось отправить вложение.');
     }
-    requestAnimationFrame(() => this.scrollToBottom(true));
+    requestAnimationFrame(() => this.scrollToBottom(false));
   }
 
   private async toggleVoiceRecording(button: HTMLButtonElement): Promise<void> {
@@ -1788,14 +1844,23 @@ export class App {
         }
         const blob = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' });
         if (!this.messenger) return;
+        this.stickToBottom = true;
         void this.messenger
           .sendAttachment(chatId, blob, 'voice', {
             name: 'Голосовое сообщение',
             duration: Math.round(duration),
           })
           .then((message) => {
-            if (!message) toastError('Не удалось отправить голосовое.');
-            else requestAnimationFrame(() => this.scrollToBottom(true));
+            if (!message) {
+              this.stickToBottom = false;
+              toastError('Не удалось отправить голосовое.');
+            } else {
+              requestAnimationFrame(() => this.scrollToBottom(false));
+            }
+          })
+          .catch(() => {
+            this.stickToBottom = false;
+            toastError('Не удалось отправить голосовое.');
           });
       };
       recorder.start(250);
@@ -1861,8 +1926,29 @@ export class App {
     this.textarea.style.height = `${Math.min(this.textarea.scrollHeight, 148)}px`;
   }
 
-  private handleMediaReady = (): void => {
-    if (this.activeChat && this.messagesEl) this.renderMessages({ animate: false });
+  private handleMediaReady = (event?: Event): void => {
+    if (!this.activeChat || !this.messagesEl) return;
+    const id =
+      event instanceof CustomEvent && event.detail && typeof event.detail.id === 'string'
+        ? event.detail.id
+        : '';
+    if (id) {
+      const node = this.messagesEl.querySelector<HTMLElement>(
+        `.attachment[data-attachment-id="${escapeSelector(id)}"]`,
+      );
+      const message = this.store
+        .getMessages(this.activeChat)
+        .find((item) => item.attachment?.id === id);
+      if (node && message?.attachment) {
+        // Patch only the waiting attachment. Replacing the whole message list
+        // would restart every video/audio element and cause visible flicker.
+        const media = node.querySelector('video, audio') as HTMLMediaElement | null;
+        if (media && !media.paused && !media.ended) return;
+        node.replaceWith(this.attachmentNode(message.attachment));
+        return;
+      }
+    }
+    this.renderMessages({ animate: false });
   };
 
   getUpdateStatus(): UpdateStatus | null {
@@ -1916,8 +2002,10 @@ export class App {
       toastError('Сообщение слишком длинное — максимум 4096 символов.');
       return;
     }
+    this.stickToBottom = true;
     const message = this.messenger.sendText(this.activeChat, text, this.replyTo ?? undefined);
     if (!message) {
+      this.stickToBottom = false;
       toastError('Не удалось отправить сообщение.');
       return;
     }
@@ -1929,7 +2017,7 @@ export class App {
     this.updateSendState();
     this.autosize();
     if (this.store.settings.sound) playSound('send');
-    requestAnimationFrame(() => this.scrollToBottom(true));
+    requestAnimationFrame(() => this.scrollToBottom(false));
     this.focusComposer();
   }
 
@@ -3291,7 +3379,18 @@ export class App {
     switch (update.type) {
       case 'messages': {
         if (this.activeChat === update.chatId && this.renderedChat === update.chatId) {
-          this.renderMessages({ animate: true });
+          const all = this.store.getMessages(update.chatId);
+          const visible = all.slice(Math.max(0, all.length - this.visibleLimit));
+          const structural =
+            visible.length !== this.renderedIds.size ||
+            visible.some((message) => !this.renderedIds.has(message.id));
+          if (structural) {
+            this.renderMessages({ animate: true });
+          } else {
+            // Status-only changes must not recreate video/audio elements:
+            // replacing the DOM while a video is playing looks like flicker.
+            this.refreshMessageStatuses(update.chatId);
+          }
           this.updateChatHeader();
           this.renderReplyBar();
         }
