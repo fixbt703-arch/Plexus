@@ -613,8 +613,6 @@ a {
 }
 
 .chat-row__preview .msg__spoiler.is-preview {
-  filter: blur(3px);
-  opacity: 0.72;
   cursor: inherit;
 }
 
@@ -6241,35 +6239,91 @@ html.is-desktop .auth__card {
 }
 
 .msg__spoiler {
+  display: inline;
+  padding: 0 3px;
   border-radius: 4px;
-  background: color-mix(in srgb, currentColor 16%, transparent);
-  color: inherit;
-  filter: blur(4.5px);
-  opacity: 0.82;
+  background-color: #1c1c26;
+  background-image:
+    radial-gradient(circle at 24% 34%, rgba(255, 255, 255, 0.86) 0 1px, transparent 1.4px),
+    radial-gradient(circle at 72% 66%, rgba(255, 255, 255, 0.55) 0 1px, transparent 1.5px);
+  background-size:
+    7px 7px,
+    11px 11px;
+  background-position:
+    0 0,
+    4px 3px;
+  color: transparent;
   cursor: pointer;
   user-select: none;
+  animation: spoiler-grain 0.9s steps(4) infinite;
   transition:
     background-color 0.16s var(--ease),
-    filter 0.16s var(--ease),
-    opacity 0.16s var(--ease);
+    color 0.16s var(--ease);
 }
 
 .msg__spoiler * {
-  color: inherit;
+  color: transparent;
 }
 
 .msg__spoiler.is-revealed {
-  background: transparent;
-  filter: none;
-  opacity: 1;
+  background-color: transparent;
+  background-image: none;
+  animation: none;
+  color: inherit;
   cursor: inherit;
   user-select: text;
 }
 
+.msg__spoiler.is-revealed * {
+  color: inherit;
+}
+
 .msg__spoiler.is-preview {
-  filter: blur(3px);
-  opacity: 0.72;
   cursor: inherit;
+  animation-duration: 1.8s;
+}
+
+@keyframes spoiler-grain {
+  0% {
+    background-position:
+      0 0,
+      4px 3px;
+  }
+  25% {
+    background-position:
+      2px 1px,
+      1px 7px;
+  }
+  50% {
+    background-position:
+      0 3px,
+      7px 2px;
+  }
+  75% {
+    background-position:
+      3px 0,
+      2px 5px;
+  }
+  100% {
+    background-position:
+      0 0,
+      4px 3px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .msg__spoiler {
+    animation: none;
+  }
+}
+
+@media (max-width: 640px) {
+  .msg__spoiler {
+    padding: 0 2px;
+    background-size:
+      6px 6px,
+      9px 9px;
+  }
 }
 
 /* Keep every settings control on one shared right edge. */

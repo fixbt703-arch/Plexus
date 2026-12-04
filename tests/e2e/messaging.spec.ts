@@ -194,7 +194,8 @@ test('Telegram-style markdown is rendered safely in messages', async ({ browser 
   await expect(pageB.locator('.chat-row__preview-text')).not.toContainText('**');
   const previewSpoiler = pageB.locator('.chat-row__preview .msg__spoiler.is-preview');
   await expect(previewSpoiler).toHaveText('секрет');
-  await expect(previewSpoiler).toHaveCSS('filter', /blur/);
+  await expect(previewSpoiler).toHaveCSS('color', 'rgba(0, 0, 0, 0)');
+  await expect(previewSpoiler).toHaveCSS('animation-name', 'spoiler-grain');
 
   await pageA.locator('[data-testid="chat-row"]').first().click();
   await pageA.waitForSelector('.chat');
@@ -204,6 +205,17 @@ test('Telegram-style markdown is rendered safely in messages', async ({ browser 
   await spoiler.click();
   await expect(spoiler).toHaveClass(/is-revealed/);
   await expect(pageA.locator('.msg--in strong').last()).toHaveText('жирный');
+
+  const incoming = pageA.locator('.msg--in').last();
+  await incoming.hover();
+  await incoming.locator('.msg__reply').click();
+  await expect(pageA.locator('.reply-bar__text strong')).toHaveText('жирный');
+  await pageA.fill('[data-testid="composer-input"]', 'ответ');
+  await pageA.press('[data-testid="composer-input"]', 'Enter');
+  await expect(pageB.locator('.msg--in .quote__text strong')).toHaveText('жирный', {
+    timeout: 20_000,
+  });
+  await expect(pageB.locator('.msg--in .quote__text')).not.toContainText('**');
 
   await contextA.close();
   await contextB.close();

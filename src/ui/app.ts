@@ -1258,6 +1258,8 @@ export class App {
       const original = this.store.getMessage(chatId, message.replyTo);
       if (original) {
         const author = original.dir === 'out' ? 'Вы' : contact.name;
+        const quoteText = h('span', { class: 'quote__text' });
+        quoteText.append(renderMarkdownPreview(original.text));
         const quote = h(
           'button',
           {
@@ -1273,7 +1275,7 @@ export class App {
             'span',
             { class: 'quote__body' },
             h('span', { class: 'quote__author', text: author }),
-            h('span', { class: 'quote__text', text: clampText(original.text, 110) }),
+            quoteText,
           ),
         );
         bubble.append(quote);
@@ -1834,11 +1836,13 @@ export class App {
     }
     const contact = this.store.getContact(this.activeChat);
     const author = message.dir === 'out' ? 'Вы' : (contact?.name ?? 'Собеседник');
+    const replyText = h('span', { class: 'reply-bar__text' });
+    replyText.append(renderMarkdownPreview(message.text));
     const body = h(
       'div',
       { class: 'reply-bar__body' },
       h('span', { class: 'reply-bar__author', text: author }),
-      h('span', { class: 'reply-bar__text', text: clampText(message.text, 120) }),
+      replyText,
     );
     this.replyBar.replaceChildren(
       h('span', { class: 'reply-bar__accent' }),
