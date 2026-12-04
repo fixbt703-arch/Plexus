@@ -46,6 +46,7 @@ export function createAuthScreen(account: LocalAccount, handlers: AuthHandlers):
     type: 'password',
     autocomplete: 'current-password',
     placeholder: 'Пароль от аккаунта',
+    'aria-label': 'Пароль',
     'data-testid': 'auth-password',
   });
   const codeInput = h('input', {
@@ -55,6 +56,7 @@ export function createAuthScreen(account: LocalAccount, handlers: AuthHandlers):
     autocomplete: 'one-time-code',
     maxlength: 6,
     placeholder: '000000',
+    'aria-label': 'Код из приложения-аутентификатора',
     'data-testid': 'auth-code',
   });
   const recoveryInput = h('input', {
@@ -62,6 +64,7 @@ export function createAuthScreen(account: LocalAccount, handlers: AuthHandlers):
     type: 'text',
     autocomplete: 'off',
     placeholder: 'XXXX-XXXX-XXXX-XXXX',
+    'aria-label': 'Код восстановления',
     'data-testid': 'auth-recovery',
   });
   const recoveryLabel = h(
@@ -94,22 +97,24 @@ export function createAuthScreen(account: LocalAccount, handlers: AuthHandlers):
     ),
     codeLabel,
     recoveryLabel,
-    error,
     submit,
   );
 
+  let recoveryMode = false;
   const recoveryToggle = h(
     'button',
     {
       class: 'link-btn auth__link',
       type: 'button',
       onclick: () => {
-        const recoveryMode = recoveryLabel.classList.contains('auth__field--hidden');
+        recoveryMode = !recoveryMode;
         recoveryLabel.classList.toggle('auth__field--hidden', !recoveryMode);
         codeLabel.classList.toggle('auth__field--hidden', recoveryMode);
         recoveryToggle.textContent = recoveryMode
           ? 'Ввести код из приложения'
           : 'Использовать код восстановления';
+        if (recoveryMode) codeInput.value = '';
+        else recoveryInput.value = '';
         error.textContent = '';
         (recoveryMode ? recoveryInput : codeInput).focus();
       },
@@ -185,6 +190,7 @@ export function createAuthScreen(account: LocalAccount, handlers: AuthHandlers):
       recoveryToggle,
       keyToggle,
       keyForm,
+      error,
       lockNote,
     );
   } else {
@@ -202,7 +208,7 @@ export function createAuthScreen(account: LocalAccount, handlers: AuthHandlers):
     error.textContent = '';
     const password = passwordInput.value;
     const code = codeInput.value.replace(/\D/g, '');
-    const recovery = recoveryInput.value.trim();
+    const recovery = recoveryMode ? recoveryInput.value.trim() : '';
     if (!password) {
       error.textContent = 'Введите пароль.';
       passwordInput.focus();

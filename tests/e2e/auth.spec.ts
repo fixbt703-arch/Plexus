@@ -88,6 +88,13 @@ test('2FA login, logout persistence and turning protection off', async ({ browse
   await page.waitForTimeout(500);
   await page.screenshot({ path: 'tests/screens/v2-auth.png' });
 
+  await page.getByRole('button', { name: 'Войти по ключу доступа' }).click();
+  await page.locator('textarea[placeholder="nsec1…"]').fill('nsec1broken');
+  await page.getByRole('button', { name: 'Войти по ключу' }).click();
+  await expect(page.locator('.auth__error')).toBeVisible();
+  await expect(page.locator('.auth__error')).toContainText('Ключ');
+  await page.getByRole('button', { name: 'Назад ко входу' }).click();
+
   await page.fill('[data-testid="auth-password"]', 'super-secret-42');
   await page.fill('[data-testid="auth-code"]', '000000');
   await page.click('[data-testid="auth-submit"]');

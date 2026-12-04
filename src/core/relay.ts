@@ -269,6 +269,8 @@ export class RelayPool {
       return;
     }
     for (const pending of this.pending.values()) {
+      clearTimeout(pending.timer);
+      pending.timer = setTimeout(() => this.settle(pending.event.id, 'fail'), PUBLISH_TIMEOUT);
       try {
         _conn.send(['EVENT', pending.event]);
       } catch {

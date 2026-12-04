@@ -4351,7 +4351,7 @@ html.is-desktop .onboarding__card {
 
 /* ------------------------------------------------------------------ responsive */
 
-@media (max-width: 1120px) {
+@media (min-width: 901px) and (max-width: 1120px) {
   .shell {
     grid-template-columns: 360px minmax(0, 1fr);
   }
@@ -4359,9 +4359,14 @@ html.is-desktop .onboarding__card {
 
 @media (max-width: 900px) {
   .shell {
+    grid-template-columns: minmax(0, 1fr);
     padding: 0;
     gap: 0;
     background: var(--bg);
+  }
+
+  .sidebar {
+    min-width: 0;
   }
 
   .sidebar,
@@ -6162,4 +6167,16 @@ html.is-desktop .auth__card {
   white-space: pre-wrap;
   max-height: 120px;
   overflow-y: auto;
+}
+
+/* Long unbroken display names must never widen cards or overflow the viewport. */
+.profile__name,
+.auth__name,
+.group-info__title,
+.chat-zero__title,
+.chat-header__name,
+.sidebar__brand-name {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  max-width: 100%;
 }

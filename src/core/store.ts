@@ -13,6 +13,7 @@ import type {
   Wallpaper,
 } from '../types';
 import { generateKeyPair, publicKeyFromSecret } from './crypto';
+import { deleteMedia } from './media';
 import {
   STORAGE_PREFIX,
   isHex64,
@@ -121,10 +122,35 @@ function validGroup(value: unknown): GroupInfo | null {
     color: normalizeColor(typeof raw.color === 'string' ? raw.color : undefined),
     key: raw.key.toLowerCase(),
     members: Array.from(new Set(members.map((pk) => pk.toLowerCase()))),
-    createdAt: typeof raw.createdAt === 'number' ? raw.createdAt : Date.now(),
-    createdBy: typeof raw.createdBy === 'string' && isHex64(raw.createdBy) ? raw.createdBy : '',
+    createdAt:
+      typeof raw.createdAt === 'number' && Number.isFinite(raw.createdAt)
+        ? raw.createdAt
+        : Date.now(),
+    createdBy:
+      typeof raw.createdBy === 'string' && isHex64(raw.createdBy)
+        ? raw.createdBy.toLowerCase()
+        : '',
     description: cleanAbout(raw.description),
     avatar: cleanAvatar(raw.avatar),
+    revision:
+      typeof raw.revision === 'number' && Number.isFinite(raw.revision) && raw.revision >= 0
+        ? Math.floor(raw.revision)
+        : undefined,
+    updatedAt:
+      typeof raw.updatedAt === 'number' && Number.isFinite(raw.updatedAt)
+        ? Math.round(raw.updatedAt)
+        : undefined,
+    previousKeys: Array.isArray(raw.previousKeys)
+      ? Array.from(
+          new Set(
+            raw.previousKeys.filter(
+              (key): key is string => typeof key === 'string' && isHex64(key),
+            ),
+          ),
+        )
+          .slice(0, 3)
+          .map((key) => key.toLowerCase())
+      : undefined,
   };
 }
 
@@ -172,11 +198,16 @@ export class Store {
   storageHealthy = true;
   /** When false, saveIdentity() never writes the secret key (2FA vault owns it). */
   persistSecret = true;
+  private deletedChats = new Map<string, number>();
+  private clearedChats = new Map<string, number>();
+  private deletedMessages = new Map<string, Map<string, number>>();
+  private leftGroups = new Map<string, number>();
 
   load(): void {
     this.loadIdentity();
     this.loadSettings();
     this.loadContacts();
+    this.loadTombstones();
     this.loadUnread();
     this.loadDrafts();
     for (const pk of this.contacts.keys()) this.loadMessages(pk);
@@ -191,7 +222,7 @@ export class Store {
     if (typeof raw.sk === 'string' && isHex64(raw.sk)) {
       try {
         const pk = publicKeyFromSecret(raw.sk);
-        if (typeof raw.pk !== 'string' || raw.pk !== pk) return;
+        if (typeof raw.pk !== 'string' || raw.pk.toLowerCase() !== pk) return;
         this.identity = {
           sk: raw.sk,
           pk,
@@ -227,7 +258,11 @@ export class Store {
   }
 
   private loadSettings(): void {
-    const raw = loadJSON<Record<string, unknown>>('settings', {});
+    const loaded = loadJSON<unknown>('settings', {});
+    const raw =
+      loaded && typeof loaded === 'object' && !Array.isArray(loaded)
+        ? (loaded as Record<string, unknown>)
+        : {};
     const theme: ThemeMode =
       raw.theme === 'light' || raw.theme === 'dark' || raw.theme === 'system' ? raw.theme : 'system';
     const accent: AccentId =
@@ -283,21 +318,125 @@ export class Store {
         continue;
       }
       if (!isHex64(c.pk)) continue;
-      this.contacts.set(c.pk, {
-        pk: c.pk.toLowerCase(),
-        name: cleanName(c.name, shortKey(c.pk)),
+      const key = c.pk.toLowerCase();
+      this.contacts.set(key, {
+        pk: key,
+        name: cleanName(c.name, shortKey(key)),
         color: normalizeColor(typeof c.color === 'string' ? c.color : undefined),
         addedAt: typeof c.addedAt === 'number' ? c.addedAt : Date.now(),
-        lastSeen: typeof c.lastSeen === 'number' ? c.lastSeen : undefined,
+        lastSeen:
+          typeof c.lastSeen === 'number' && Number.isFinite(c.lastSeen) ? c.lastSeen : undefined,
         avatar: cleanAvatar(c.avatar),
         about: cleanAbout(c.about),
         username: cleanUsername(c.username),
+        profileUpdatedAt:
+          typeof c.profileUpdatedAt === 'number' && Number.isFinite(c.profileUpdatedAt)
+            ? c.profileUpdatedAt
+            : undefined,
       });
     }
   }
 
+  private loadTombstones(): void {
+    const raw = loadJSON<Record<string, unknown> | null>('tombstones', null);
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return;
+    const readMap = (value: unknown): Map<string, number> => {
+      const out = new Map<string, number>();
+      if (!value || typeof value !== 'object' || Array.isArray(value)) return out;
+      for (const [key, ts] of Object.entries(value)) {
+        if (typeof ts === 'number' && Number.isFinite(ts) && ts > 0) out.set(key, ts);
+      }
+      return out;
+    };
+    this.deletedChats = readMap(raw.deletedChats);
+    this.clearedChats = readMap(raw.clearedChats);
+    this.leftGroups = readMap(raw.leftGroups);
+    if (raw.deletedMessages && typeof raw.deletedMessages === 'object' && !Array.isArray(raw.deletedMessages)) {
+      for (const [chatId, value] of Object.entries(raw.deletedMessages)) {
+        if (!value || typeof value !== 'object' || Array.isArray(value)) continue;
+        const ids = new Map<string, number>();
+        for (const [id, ts] of Object.entries(value)) {
+          if (typeof id === 'string' && typeof ts === 'number' && Number.isFinite(ts)) {
+            ids.set(id, ts);
+          }
+        }
+        if (ids.size) this.deletedMessages.set(chatId, ids);
+      }
+    }
+  }
+
+  private saveTombstones(): void {
+    const deletedMessages: Record<string, Record<string, number>> = {};
+    for (const [chatId, ids] of this.deletedMessages) {
+      deletedMessages[chatId] = Object.fromEntries(ids);
+    }
+    saveJSON('tombstones', {
+      deletedChats: Object.fromEntries(this.deletedChats),
+      clearedChats: Object.fromEntries(this.clearedChats),
+      deletedMessages,
+      leftGroups: Object.fromEntries(this.leftGroups),
+    });
+  }
+
+  markChatDeleted(chatId: string): void {
+    this.deletedChats.set(chatId, Date.now());
+    if (this.deletedChats.size > 500) {
+      const oldest = this.deletedChats.keys().next().value;
+      if (typeof oldest === 'string') this.deletedChats.delete(oldest);
+    }
+    this.saveTombstones();
+  }
+
+  markGroupLeft(groupId: string): void {
+    this.leftGroups.set(groupId, Date.now());
+    if (this.leftGroups.size > 200) {
+      const oldest = this.leftGroups.keys().next().value;
+      if (typeof oldest === 'string') this.leftGroups.delete(oldest);
+    }
+    this.saveTombstones();
+  }
+
+  isGroupInviteBlocked(groupId: string, eventTs: number): boolean {
+    const leftAt = this.leftGroups.get(groupId) ?? 0;
+    return leftAt > 0 && eventTs <= leftAt;
+  }
+
+  isChatReplayBlocked(chatId: string, eventTs: number): boolean {
+    const deletedAt = this.deletedChats.get(chatId) ?? 0;
+    const clearedAt = this.clearedChats.get(chatId) ?? 0;
+    // Incoming event timestamps have one-second resolution. Allow the same
+    // wall-clock second as the deletion; otherwise a fresh message sent right
+    // after clearing would be silently lost forever.
+    const deletedCutoff = deletedAt > 0 ? Math.floor(deletedAt / 1000) * 1000 : 0;
+    const clearedCutoff = clearedAt > 0 ? Math.floor(clearedAt / 1000) * 1000 : 0;
+    return (
+      (deletedCutoff > 0 && eventTs < deletedCutoff) ||
+      (clearedCutoff > 0 && eventTs < clearedCutoff)
+    );
+  }
+
+  isMessageReplayBlocked(chatId: string, messageId: string): boolean {
+    return this.deletedMessages.get(chatId)?.has(messageId) ?? false;
+  }
+
+  markMessageDeleted(chatId: string, id: string, persist = true): void {
+    let ids = this.deletedMessages.get(chatId);
+    if (!ids) {
+      ids = new Map();
+      this.deletedMessages.set(chatId, ids);
+    }
+    ids.set(id, Date.now());
+    if (ids.size > 5000) {
+      const oldest = ids.keys().next().value;
+      if (typeof oldest === 'string') ids.delete(oldest);
+    }
+    if (persist) this.saveTombstones();
+  }
+
   private loadUnread(): void {
-    const raw = loadJSON<Record<string, unknown>>('unread', {});
+    const loaded = loadJSON<unknown>('unread', {});
+    if (!loaded || typeof loaded !== 'object' || Array.isArray(loaded)) return;
+    const raw = loaded as Record<string, unknown>;
     for (const [pk, count] of Object.entries(raw)) {
       if (!this.contacts.has(pk)) continue;
       if (typeof count === 'number' && count > 0) this.unread.set(pk, Math.floor(count));
@@ -305,7 +444,9 @@ export class Store {
   }
 
   private loadDrafts(): void {
-    const raw = loadJSON<Record<string, unknown>>('drafts', {});
+    const loaded = loadJSON<unknown>('drafts', {});
+    if (!loaded || typeof loaded !== 'object' || Array.isArray(loaded)) return;
+    const raw = loaded as Record<string, unknown>;
     for (const [pk, text] of Object.entries(raw)) {
       if (!this.contacts.has(pk)) continue;
       if (typeof text === 'string' && text) this.drafts.set(pk, text.slice(0, 4096));
@@ -324,9 +465,9 @@ export class Store {
     this.messages.set(chatId, list.slice(-MAX_MESSAGES_PER_CHAT));
   }
 
-  saveIdentity(): void {
-    if (!this.identity) return;
-    saveJSON('identity', this.persistSecret ? this.identity : { ...this.identity, sk: '' });
+  saveIdentity(): boolean {
+    if (!this.identity) return false;
+    return saveJSON('identity', this.persistSecret ? this.identity : { ...this.identity, sk: '' });
   }
 
   createIdentity(name: string, color: string): Identity {
@@ -399,23 +540,29 @@ export class Store {
         changed = true;
       }
     }
-    const avatar = cleanAvatar(patch.avatar);
-    if (avatar !== contact.avatar) {
-      if (avatar) contact.avatar = avatar;
-      else delete contact.avatar;
-      changed = true;
+    if (patch.avatar !== undefined) {
+      const avatar = cleanAvatar(patch.avatar);
+      if (avatar !== contact.avatar) {
+        if (avatar) contact.avatar = avatar;
+        else delete contact.avatar;
+        changed = true;
+      }
     }
-    const about = cleanAbout(patch.about);
-    if (about !== contact.about) {
-      if (about) contact.about = about;
-      else delete contact.about;
-      changed = true;
+    if (patch.about !== undefined) {
+      const about = cleanAbout(patch.about);
+      if (about !== contact.about) {
+        if (about) contact.about = about;
+        else delete contact.about;
+        changed = true;
+      }
     }
-    const username = cleanUsername(patch.username);
-    if (username !== contact.username) {
-      if (username) contact.username = username;
-      else delete contact.username;
-      changed = true;
+    if (patch.username !== undefined) {
+      const username = cleanUsername(patch.username);
+      if (username !== contact.username) {
+        if (username) contact.username = username;
+        else delete contact.username;
+        changed = true;
+      }
     }
     if (changed) this.saveContacts();
     return changed;
@@ -496,6 +643,14 @@ export class Store {
   }
 
   removeContact(pk: string): void {
+    const contact = this.contacts.get(pk);
+    if (contact?.group) this.markGroupLeft(contact.group.id);
+    else this.markChatDeleted(pk);
+    for (const message of this.messages.get(pk) ?? []) {
+      this.markMessageDeleted(pk, message.id, false);
+      if (message.attachment) void deleteMedia(message.attachment.id);
+    }
+    this.saveTombstones();
     this.contacts.delete(pk);
     this.messages.delete(pk);
     this.unread.delete(pk);
@@ -531,7 +686,14 @@ export class Store {
     const list = this.messages.get(message.chatId) ?? [];
     if (list.some((m) => m.id === message.id)) return false;
     let index = list.length;
-    while (index > 0 && list[index - 1].ts > message.ts) index--;
+    while (
+      index > 0 &&
+      (list[index - 1].ts > message.ts ||
+        (list[index - 1].ts === message.ts &&
+          list[index - 1].id.localeCompare(message.id) > 0))
+    ) {
+      index--;
+    }
     list.splice(index, 0, message);
     if (list.length > MAX_MESSAGES_PER_CHAT) {
       list.splice(0, list.length - MAX_MESSAGES_PER_CHAT);
@@ -586,17 +748,30 @@ export class Store {
   }
 
   deleteMessages(chatId: string, ids: string[]): boolean {
+    const set = new Set(ids);
+    // Record tombstones even if the message has not arrived yet: a delete
+    // event can be delivered before the corresponding message from backlog.
+    for (const id of set) this.markMessageDeleted(chatId, id, false);
+    this.saveTombstones();
     const list = this.messages.get(chatId);
     if (!list) return false;
-    const set = new Set(ids);
     const filtered = list.filter((m) => !set.has(m.id));
     if (filtered.length === list.length) return false;
+    for (const message of list) {
+      if (set.has(message.id) && message.attachment) void deleteMedia(message.attachment.id);
+    }
     this.messages.set(chatId, filtered);
     this.persistMessages(chatId);
     return true;
   }
 
   clearMessages(chatId: string): void {
+    for (const message of this.messages.get(chatId) ?? []) {
+      this.markMessageDeleted(chatId, message.id, false);
+      if (message.attachment) void deleteMedia(message.attachment.id);
+    }
+    this.clearedChats.set(chatId, Date.now());
+    this.saveTombstones();
     this.messages.set(chatId, []);
     this.persistMessages(chatId);
     this.unread.set(chatId, 0);
@@ -672,6 +847,10 @@ export class Store {
     this.messages.clear();
     this.unread.clear();
     this.drafts.clear();
+    this.deletedChats.clear();
+    this.clearedChats.clear();
+    this.deletedMessages.clear();
+    this.leftGroups.clear();
     this.settings = { ...DEFAULT_SETTINGS, relays: [...DEFAULT_RELAYS] };
   }
 }

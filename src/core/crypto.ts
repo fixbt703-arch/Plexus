@@ -81,7 +81,7 @@ export function decodeNsec(value: string): string | null {
 const conversationKeys = new Map<string, Uint8Array>();
 
 function conversationKey(sk: string, peer: string): Uint8Array {
-  const cacheKey = `${sk.slice(0, 16)}:${peer}`;
+  const cacheKey = `${sk}:${peer}`;
   const cached = conversationKeys.get(cacheKey);
   if (cached) return cached;
   const key = getConversationKey(hexToBytes(sk), peer);
@@ -96,7 +96,7 @@ export function encryptFor(sk: string, peer: string, plaintext: string): string 
 }
 
 export function decryptFrom(sk: string, peer: string, payload: string): string | null {
-  if (!payload || payload.length > 100_000) return null;
+  if (!payload || payload.length > 150_000) return null;
   try {
     return decrypt(payload, conversationKey(sk, peer));
   } catch {

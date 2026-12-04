@@ -66,6 +66,27 @@ describe('device sync protocol', () => {
     expect(wire.settings).toMatchObject({ theme: 'dark', accent: 'ocean' });
   });
 
+  it('decrypts the largest allowed contact sync payload', () => {
+    const alice = identity();
+    const contacts = Array.from({ length: 300 }, (_, index) => ({
+      pk: index.toString(16).padStart(64, '0'),
+      name: 'Я'.repeat(64),
+      color: 'blue',
+      addedAt: index,
+    }));
+    const event = buildSyncEvent(alice, {
+      v: 1,
+      t: 'sync',
+      updatedAt: Date.now(),
+      contacts,
+      settings: { theme: 'dark' },
+    });
+    expect(event.content.length).toBeLessThan(150_000);
+    const plaintext = decryptFrom(alice.sk, alice.pk, event.content);
+    expect(plaintext).toBeTruthy();
+    expect(parseWire(plaintext!)).toMatchObject({ t: 'sync' });
+  });
+
   it('rejects malformed sync and self payloads', () => {
     expect(parseWire(JSON.stringify({ v: 1, t: 'self', chatId: 'nope' }))).toBeNull();
     expect(

@@ -70,10 +70,57 @@ function base64ToBytes(value: string): Uint8Array {
 export { bytesToBase64, base64ToBytes };
 
 function ready(id: string): void {
+  const oldUrl = objectUrls.get(id);
+  if (oldUrl) URL.revokeObjectURL(oldUrl);
   objectUrls.delete(id);
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent('plexus-media-ready', { detail: { id } }));
   }
+}
+
+export async function deleteMedia(id: string): Promise<void> {
+  const url = objectUrls.get(id);
+  if (url) URL.revokeObjectURL(url);
+  objectUrls.delete(id);
+  memoryBlobs.delete(id);
+  memoryChunks.delete(id);
+  const db = await openDb();
+  if (!db) return;
+  try {
+    const tx = db.transaction(BLOBS, 'readwrite');
+    tx.objectStore(BLOBS).delete(id);
+    await transactionDone(tx);
+    const chunkTx = db.transaction(CHUNKS, 'readwrite');
+    const index = chunkTx.objectStore(CHUNKS).index('byId');
+    const request = index.openKeyCursor(IDBKeyRange.only(id));
+    request.onsuccess = () => {
+      const cursor = request.result;
+      if (cursor) {
+        chunkTx.objectStore(CHUNKS).delete(cursor.primaryKey);
+        cursor.continue();
+      }
+    };
+    await transactionDone(chunkTx);
+  } catch {
+    /* best effort */
+  }
+}
+
+export async function clearMediaStore(): Promise<void> {
+  for (const url of objectUrls.values()) URL.revokeObjectURL(url);
+  objectUrls.clear();
+  memoryChunks.clear();
+  memoryBlobs.clear();
+  const db = dbPromise ? await dbPromise : null;
+  db?.close();
+  dbPromise = null;
+  if (typeof indexedDB === 'undefined') return;
+  await new Promise<void>((resolve) => {
+    const request = indexedDB.deleteDatabase(DB_NAME);
+    request.onsuccess = () => resolve();
+    request.onerror = () => resolve();
+    request.onblocked = () => resolve();
+  });
 }
 
 export async function storeBlob(id: string, blob: Blob): Promise<void> {

@@ -40,6 +40,8 @@ interface CallSession {
   screenTrack: MediaStreamTrack | null;
   restartCount: number;
   disconnectTimer: ReturnType<typeof setTimeout> | null;
+  accepting: boolean;
+  sharingPending: boolean;
   error?: string;
 }
 
@@ -47,6 +49,7 @@ interface CallOptions {
   send: (peer: string, wire: WireCall) => void;
   iceServers: () => RTCIceServer[];
   onUpdate: (snapshot: CallSnapshot | null) => void;
+  onEnded?: (callId: string) => void;
 }
 
 const OFFER_TIMEOUT = 45_000;
@@ -179,26 +182,25 @@ export class CallManager {
         session.timeout = null;
         if (session.phase !== 'active') {
           session.phase = 'active';
-          session.startedAt = Date.now();
+          if (!session.startedAt) session.startedAt = Date.now();
           this.emit();
         }
-      } else if (pc.connectionState === 'disconnected') {
+      } else if (pc.connectionState === 'disconnected' || pc.connectionState === 'failed') {
         session.disconnectTimer = setTimeout(() => {
           if (this.current !== session || pc.connectionState === 'connected') return;
           if (session.direction === 'out') {
             void this.restartIce(session);
-          } else {
-            this.finish(session, 'Соединение потеряно', true);
+            return;
           }
-        }, 5000);
-      } else if (pc.connectionState === 'failed') {
-        if (session.direction === 'out') {
-          void this.restartIce(session);
-        } else {
+          // The callee cannot safely create a competing offer. Ask the caller
+          // to restart ICE, then give it time to answer before dropping.
+          this.send(session.peer, { action: 'restart', callId: session.id });
           session.disconnectTimer = setTimeout(() => {
-            if (this.current === session) this.finish(session, 'Соединение потеряно', true);
-          }, 6000);
-        }
+            if (this.current === session && session.phase !== 'active') {
+              this.finish(session, 'Соединение потеряно', true);
+            }
+          }, 8000);
+        }, 5000);
       }
     };
   }
@@ -225,6 +227,8 @@ export class CallManager {
       screenTrack: null,
       restartCount: 0,
       disconnectTimer: null,
+      accepting: false,
+      sharingPending: false,
     };
     this.current = session;
     this.emit();
@@ -232,7 +236,11 @@ export class CallManager {
       this.finish(session, mediaError(), true);
       return false;
     }
-    if (this.current !== session) return false;
+    if (this.current !== session || session.phase !== 'outgoing') {
+      for (const track of session.local?.getTracks() ?? []) track.stop();
+      session.local = null;
+      return false;
+    }
     session.cameraTrack = session.local?.getVideoTracks()[0] ?? null;
     this.createPeer(session);
     try {
@@ -259,19 +267,43 @@ export class CallManager {
 
   async handleSignal(from: string, wire: WireCall): Promise<void> {
     if (wire.action === 'offer') {
-      if (this.current) {
-        if (this.current.id === wire.callId && this.current.phase === 'incoming') {
-          if (wire.sdp) this.current.offerSdp = wire.sdp;
-          return;
-        }
-        if (this.current.id === wire.callId && this.current.phase === 'active' && wire.sdp) {
-          await this.handleRenegotiation(this.current, wire);
-          return;
-        }
-        this.send(from, { action: 'reject', callId: wire.callId, reason: 'busy' });
-        return;
-      }
       if (!wire.sdp) return;
+      if (this.current) {
+        if (this.current.id === wire.callId) {
+          if (this.current.phase === 'incoming') {
+            this.current.offerSdp = wire.sdp;
+            return;
+          }
+          if (
+            (this.current.phase === 'active' || this.current.phase === 'connecting') &&
+            wire.sdp
+          ) {
+            await this.handleRenegotiation(this.current, wire);
+            return;
+          }
+          this.send(from, { action: 'reject', callId: wire.callId, reason: 'busy' });
+          return;
+        }
+        // Classic call glare: both sides dialed each other. The lower public
+        // key keeps its outgoing call; the higher one drops its own call and
+        // accepts the lower side's offer instead of both timing out.
+        if (this.current.phase === 'outgoing' && this.identity) {
+          if (this.identity.pk < from) {
+            this.send(from, { action: 'reject', callId: wire.callId, reason: 'busy' });
+            return;
+          }
+          const outgoing = this.current;
+          this.send(outgoing.peer, {
+            action: 'end',
+            callId: outgoing.id,
+            reason: 'glare',
+          });
+          this.finish(outgoing, 'Звонок перенаправлен', false);
+        } else {
+          this.send(from, { action: 'reject', callId: wire.callId, reason: 'busy' });
+          return;
+        }
+      }
       const session: CallSession = {
         id: wire.callId,
         peer: from,
@@ -293,6 +325,8 @@ export class CallManager {
         screenTrack: null,
         restartCount: 0,
         disconnectTimer: null,
+        accepting: false,
+        sharingPending: false,
       };
       this.current = session;
       this.startTimer(session, OFFER_TIMEOUT, 'missed');
@@ -303,6 +337,7 @@ export class CallManager {
     if (!session || session.id !== wire.callId) return;
     if (wire.action === 'answer') {
       if (!wire.sdp || !session.pc) return;
+      if (session.pc.signalingState !== 'have-local-offer') return;
       try {
         await session.pc.setRemoteDescription({ type: 'answer', sdp: wire.sdp });
         await this.flushIce(session);
@@ -325,6 +360,10 @@ export class CallManager {
       } else {
         session.pendingIce.push(wire.candidate);
       }
+      return;
+    }
+    if (wire.action === 'restart') {
+      if (session.direction === 'out') void this.restartIce(session);
       return;
     }
     if (wire.action === 'end') {
@@ -384,13 +423,21 @@ export class CallManager {
 
   async accept(): Promise<void> {
     const session = this.current;
-    if (!session || session.phase !== 'incoming' || !session.offerSdp) return;
+    if (!session || session.phase !== 'incoming' || session.accepting || !session.offerSdp) return;
+    session.accepting = true;
     if (!(await this.ensureLocal(session))) {
+      session.accepting = false;
       this.send(session.peer, { action: 'reject', callId: session.id, reason: 'media' });
       this.finish(session, mediaError(), false);
       return;
     }
-    if (this.current !== session) return;
+    if (this.current !== session || session.phase !== 'incoming') {
+      session.accepting = false;
+      for (const track of session.local?.getTracks() ?? []) track.stop();
+      session.local = null;
+      return;
+    }
+    session.accepting = false;
     session.cameraTrack = session.local?.getVideoTracks()[0] ?? null;
     this.createPeer(session);
     try {
@@ -444,28 +491,40 @@ export class CallManager {
 
   toggleCamera(): void {
     const session = this.current;
-    if (!session?.local) return;
-    const tracks = session.local.getVideoTracks();
-    if (!tracks.length) return;
+    if (!session?.cameraTrack) return;
     session.cameraOff = !session.cameraOff;
-    for (const track of tracks) track.enabled = !session.cameraOff;
+    session.cameraTrack.enabled = !session.cameraOff;
     this.emit();
   }
 
   async toggleScreenShare(): Promise<void> {
     const session = this.current;
     if (!session || session.phase !== 'active' || !session.video || !session.pc) return;
+    if (session.sharingPending) return;
     if (session.screenSharing) {
       this.stopScreenShare(session);
       return;
     }
+    session.sharingPending = true;
+    let display: MediaStream | null = null;
     try {
-      const display = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
+      display = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
+      if (this.current !== session || session.phase !== 'active' || !session.pc) {
+        for (const track of display.getTracks()) track.stop();
+        return;
+      }
       const track = display.getVideoTracks()[0];
       if (!track) return;
       const sender = session.pc.getSenders().find((item) => item.track?.kind === 'video');
-      if (!sender) return;
+      if (!sender) {
+        track.stop();
+        return;
+      }
       await sender.replaceTrack(track);
+      if (this.current !== session || session.phase !== 'active') {
+        track.stop();
+        return;
+      }
       const oldVideo = session.local?.getVideoTracks()[0];
       if (session.local && oldVideo) {
         session.local.removeTrack(oldVideo);
@@ -476,13 +535,20 @@ export class CallManager {
       track.onended = () => this.stopScreenShare(session);
       this.emit();
     } catch {
+      for (const track of display?.getTracks() ?? []) track.stop();
+      session.screenTrack?.stop();
+      session.screenTrack = null;
+      session.screenSharing = false;
       this.emit();
+    } finally {
+      session.sharingPending = false;
     }
   }
 
   private stopScreenShare(session: CallSession): void {
     if (!session.screenSharing) return;
     const sender = session.pc?.getSenders().find((item) => item.track?.kind === 'video');
+    if (session.cameraTrack) session.cameraTrack.enabled = !session.cameraOff;
     if (sender && session.cameraTrack) void sender.replaceTrack(session.cameraTrack);
     const screenVideo = session.local?.getVideoTracks()[0];
     if (session.local && screenVideo) session.local.removeTrack(screenVideo);
@@ -508,27 +574,30 @@ export class CallManager {
     session.local = null;
     session.screenTrack?.stop();
     session.screenTrack = null;
+    session.screenSharing = false;
+    session.cameraTrack?.stop();
+    session.cameraTrack = null;
     session.phase = 'ended';
     session.error = reason;
+    this.options.onEnded?.(session.id);
     this.emit();
-    const ended = session;
-    setTimeout(() => {
-      if (this.current === ended) {
-        this.current = null;
-        this.emit();
-      }
-    }, 1600);
+    this.current = null;
   }
 
   dispose(): void {
-    this.disposed = true;
     const session = this.current;
     if (session) {
+      this.send(session.peer, { action: 'end', callId: session.id, reason: 'shutdown' });
       if (session.timeout) clearTimeout(session.timeout);
+      if (session.disconnectTimer) clearTimeout(session.disconnectTimer);
       session.pc?.close();
       for (const track of session.local?.getTracks() ?? []) track.stop();
       session.screenTrack?.stop();
+      session.cameraTrack?.stop();
+      session.screenSharing = false;
+      this.options.onEnded?.(session.id);
     }
+    this.disposed = true;
     this.current = null;
     this.emit();
   }

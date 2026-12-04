@@ -15,7 +15,8 @@ import { Messenger } from '../core/messenger';
 import type { CallSnapshot } from '../core/calls';
 import type { GroupCallSnapshot } from '../core/groupCall';
 import { ACCENT_PALETTES, Store } from '../core/store';
-import { decodeNsec, publicKeyFromSecret } from '../core/crypto';
+import { decodeNsec, publicKeyFromSecret, wipeConversationKeys } from '../core/crypto';
+import { clearMediaStore } from '../core/media';
 import {
   disableProtection,
   enableProtection,
@@ -207,6 +208,9 @@ export class App {
   private recordingTimer: ReturnType<typeof setInterval> | null = null;
   private recordingStartedAt = 0;
   private recordingChatId: string | null = null;
+  private recordingStarting = false;
+  private attachmentPrepareToken = 0;
+  private mediaPlayback = new Map<string, { time: number; playing: boolean }>();
   private recordingCancelled = false;
   private updateStatus: UpdateStatus | null = null;
   private updateNotifiedVersion = '';
@@ -286,12 +290,17 @@ export class App {
             };
             identity.sk = result.sk;
             this.store.identity = identity;
-            this.store.persistSecret = false;
+            this.store.persistSecret = result.mode === 'recovery';
             if (result.mode === 'recovery') {
-              resetProtection(account);
-              this.store.persistSecret = true;
-              this.store.saveIdentity();
+              if (!resetProtection(account)) {
+                throw new Error('Не удалось сохранить сброс 2FA');
+              }
               this.account = loadAccount();
+            }
+            if (!this.store.saveIdentity()) {
+              throw new Error('Не удалось сохранить профиль');
+            }
+            if (result.mode === 'recovery') {
               toast('2FA сброшена по коду восстановления. Настройте её заново.', {
                 tone: 'success',
                 iconName: 'shield',
@@ -317,11 +326,15 @@ export class App {
               color: account.color,
               createdAt: account.createdAt,
             };
+            if (!resetProtection(account)) {
+              return 'Не удалось сохранить отключение 2FA.';
+            }
             identity.sk = sk;
             this.store.identity = identity;
-            resetProtection(account);
             this.store.persistSecret = true;
-            this.store.saveIdentity();
+            if (!this.store.saveIdentity()) {
+              return 'Не удалось сохранить ключ доступа.';
+            }
             this.account = loadAccount();
             this.finishLogin();
             return null;
@@ -356,8 +369,17 @@ export class App {
     const root = document.getElementById('app');
     if (!root) return;
     const onboarding = createOnboarding({
-      onCreate: (name, color, username) => {
+      onCreate: async (name, color, username) => {
         try {
+          if (username) {
+            const probe = new Messenger(this.store);
+            try {
+              const existing = await probe.lookupUsername(username);
+              if (existing) return `@${username} уже занят. Выберите другой.`;
+            } finally {
+              probe.shutdown();
+            }
+          }
           const identity = this.store.createIdentity(name, color);
           if (username) this.store.updateIdentity({ username });
           this.account = registerAccount(this.store.identity ?? identity);
@@ -782,6 +804,7 @@ export class App {
   }
 
   private closeChat(): void {
+    this.abortVoiceRecording();
     this.activeChat = null;
     this.messenger?.setActiveChat(null);
     this.renderedChat = null;
@@ -905,7 +928,10 @@ export class App {
     attachInput.addEventListener('change', () => {
       const file = attachInput.files?.[0];
       attachInput.value = '';
-      if (file) void this.prepareAttachment(file);
+      if (file) {
+        const token = ++this.attachmentPrepareToken;
+        void this.prepareAttachment(file, token);
+      }
     });
     const attachButton = h(
       'button',
@@ -1087,7 +1113,22 @@ export class App {
       previous = message;
     });
 
+    el.querySelectorAll<HTMLMediaElement>('audio, video').forEach((media) => {
+      const attachment = media.closest<HTMLElement>('[data-attachment-id]');
+      const id = attachment?.dataset.attachmentId;
+      if (id) {
+        this.mediaPlayback.set(id, {
+          time: media.currentTime || 0,
+          playing: !media.paused && !media.ended,
+        });
+      }
+    });
     el.replaceChildren(fragment);
+    el.querySelectorAll<HTMLMediaElement>('audio, video').forEach((media) => {
+      const attachment = media.closest<HTMLElement>('[data-attachment-id]');
+      const id = attachment?.dataset.attachmentId;
+      if (id) this.restoreMediaElement(media, id);
+    });
     this.renderedIds = new Set(visible.map((message) => message.id));
     this.renderedChat = this.activeChat;
 
@@ -1173,8 +1214,9 @@ export class App {
         if (message.status === 'failed') {
           status.addEventListener('click', (event) => {
             event.stopPropagation();
-            this.messenger?.retryMessage(chatId, message.id);
-            toast('Повторяем отправку…', { iconName: 'clock' });
+            const retried = this.messenger?.retryMessage(chatId, message.id);
+            if (retried) toast('Повторяем отправку…', { iconName: 'clock' });
+            else toastError('Это вложение нужно отправить заново.');
           });
         }
         meta.append(status);
@@ -1279,6 +1321,7 @@ export class App {
           controls: true,
           preload: 'metadata',
         });
+        this.restoreMediaElement(video, attachment.id);
         holder.replaceWith(video);
       });
       return box;
@@ -1296,9 +1339,14 @@ export class App {
       );
       void getObjectUrl(attachment.id).then((url) => {
         if (!url) return;
-        box.replaceChildren(
-          h('audio', { class: 'attachment__audio', src: url, controls: true, preload: 'metadata' }),
-        );
+        const audio = h('audio', {
+          class: 'attachment__audio',
+          src: url,
+          controls: true,
+          preload: 'metadata',
+        });
+        this.restoreMediaElement(audio, attachment.id);
+        box.replaceChildren(audio);
       });
       return box;
     }
@@ -1342,6 +1390,27 @@ export class App {
     return box;
   }
 
+  private restoreMediaElement(media: HTMLMediaElement, id: string): void {
+    const state = this.mediaPlayback.get(id);
+    if (!state) return;
+    const apply = (): void => {
+      try {
+        if (state.time > 0 && Number.isFinite(state.time)) {
+          media.currentTime = state.time;
+        }
+        if (state.playing) {
+          void media.play().catch(() => {
+            /* the browser may require a gesture; controls are visible */
+          });
+        }
+      } catch {
+        /* media metadata may not be ready yet */
+      }
+    };
+    if (media.readyState >= 1) apply();
+    else media.addEventListener('loadedmetadata', apply, { once: true });
+  }
+
   private openImage(url: string, name: string): void {
     openModal({
       content: h(
@@ -1359,7 +1428,17 @@ export class App {
   }
 
   private scrollToMessage(id: string): void {
-    if (!this.messagesEl) return;
+    if (!this.messagesEl || !this.activeChat) return;
+    const all = this.store.getMessages(this.activeChat);
+    const index = all.findIndex((message) => message.id === id);
+    if (index < 0) return;
+    const needed = all.length - index;
+    if (needed > this.visibleLimit) {
+      this.visibleLimit = Math.ceil(needed / 200) * 200;
+      this.renderMessages({ keepScroll: true });
+      requestAnimationFrame(() => this.scrollToMessage(id));
+      return;
+    }
     const node = this.messagesEl.querySelector<HTMLElement>(`[data-id="${escapeSelector(id)}"]`);
     if (!node) return;
     node.scrollIntoView({ block: 'center', behavior: 'smooth' });
@@ -1456,7 +1535,7 @@ export class App {
     this.sendCurrent();
   }
 
-  private async prepareAttachment(file: File): Promise<void> {
+  private async prepareAttachment(file: File, token: number): Promise<void> {
     if (!file.size) return;
     if (file.size > 8 * 1024 * 1024) {
       toastError('Файл слишком большой. Сейчас лимит — 8 МБ.');
@@ -1494,6 +1573,7 @@ export class App {
     } else if (kind === 'video' || kind === 'voice') {
       duration = await this.mediaDuration(file, kind);
     }
+    if (token !== this.attachmentPrepareToken) return;
     this.clearPendingAttachment();
     this.pendingAttachment = {
       file,
@@ -1531,6 +1611,7 @@ export class App {
   }
 
   private clearPendingAttachment(): void {
+    this.attachmentPrepareToken++;
     if (this.pendingAttachment) URL.revokeObjectURL(this.pendingAttachment.previewUrl);
     this.pendingAttachment = null;
     this.renderAttachmentPreview();
@@ -1632,15 +1713,19 @@ export class App {
     this.updateSendState();
     this.autosize();
     if (this.store.settings.sound) playSound('send');
-    const message = await messenger.sendAttachment(chatId, pending.file, pending.kind, {
-      name: pending.kind === 'voice' ? 'Голосовое сообщение' : pending.file.name,
-      thumb: pending.thumb,
-      width: pending.width,
-      height: pending.height,
-      duration: pending.duration,
-      caption,
-    });
-    if (!message) toastError('Не удалось отправить вложение.');
+    try {
+      const message = await messenger.sendAttachment(chatId, pending.file, pending.kind, {
+        name: pending.kind === 'voice' ? 'Голосовое сообщение' : pending.file.name,
+        thumb: pending.thumb,
+        width: pending.width,
+        height: pending.height,
+        duration: pending.duration,
+        caption,
+      });
+      if (!message) toastError('Не удалось отправить вложение.');
+    } catch {
+      toastError('Не удалось отправить вложение.');
+    }
     requestAnimationFrame(() => this.scrollToBottom(true));
   }
 
@@ -1649,6 +1734,7 @@ export class App {
       this.stopVoiceRecording(false);
       return;
     }
+    if (this.recordingStarting) return;
     if (!this.activeChat) return;
     if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
       toastError(
@@ -1656,29 +1742,43 @@ export class App {
       );
       return;
     }
+    const startingChatId = this.activeChat;
+    this.recordingStarting = true;
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (
+        !this.recordingStarting ||
+        !this.activeChat ||
+        this.activeChat !== startingChatId
+      ) {
+        stream.getTracks().forEach((track) => track.stop());
+        this.recordingStarting = false;
+        return;
+      }
       const mime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
         ? 'audio/webm;codecs=opus'
         : '';
       const recorder = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
       const chunks: BlobPart[] = [];
+      const startedAt = Date.now();
+      const chatId = startingChatId;
       this.recordingCancelled = false;
-      this.recordingChatId = this.activeChat;
-      this.recordingStartedAt = Date.now();
+      this.recordingChatId = chatId;
+      this.recordingStartedAt = startedAt;
       this.recordingStream = stream;
       this.recorder = recorder;
+      this.recordingStarting = false;
       recorder.ondataavailable = (event) => {
         if (event.data.size) chunks.push(event.data);
       };
       recorder.onstop = () => {
-        const duration = Math.max(0, (Date.now() - this.recordingStartedAt) / 1000);
-        const cancelled = this.recordingCancelled;
-        this.recorder = null;
+        const duration = Math.max(0, (Date.now() - startedAt) / 1000);
+        const cancelled = this.recordingCancelled || this.recordingChatId !== chatId;
+        if (this.recorder === recorder) this.recorder = null;
         if (this.recordingTimer) clearInterval(this.recordingTimer);
         this.recordingTimer = null;
         stream.getTracks().forEach((track) => track.stop());
-        this.recordingStream = null;
+        if (this.recordingStream === stream) this.recordingStream = null;
         button.classList.remove('is-recording');
         this.renderAttachmentPreview();
         if (cancelled) return;
@@ -1687,8 +1787,7 @@ export class App {
           return;
         }
         const blob = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' });
-        const chatId = this.recordingChatId;
-        if (!chatId || !this.messenger) return;
+        if (!this.messenger) return;
         void this.messenger
           .sendAttachment(chatId, blob, 'voice', {
             name: 'Голосовое сообщение',
@@ -1704,6 +1803,7 @@ export class App {
       this.recordingTimer = setInterval(() => this.renderAttachmentPreview(), 300);
       this.renderAttachmentPreview();
     } catch (error) {
+      this.recordingStarting = false;
       const name = error instanceof DOMException ? error.name : '';
       if (name === 'NotFoundError') {
         toastError('Микрофон не найден. Подключите микрофон и попробуйте снова.');
@@ -1722,13 +1822,29 @@ export class App {
     if (this.recorder && this.recorder.state !== 'inactive') {
       this.recorder.stop();
     } else {
-      this.recordingStream?.getTracks().forEach((track) => track.stop());
-      this.recordingStream = null;
-      this.recorder = null;
-      if (this.recordingTimer) clearInterval(this.recordingTimer);
-      this.recordingTimer = null;
-      this.renderAttachmentPreview();
+      this.abortVoiceRecording();
     }
+  }
+
+  private abortVoiceRecording(): void {
+    this.recordingStarting = false;
+    this.recordingCancelled = true;
+    const recorder = this.recorder;
+    this.recorder = null;
+    this.recordingChatId = null;
+    try {
+      if (recorder && recorder.state !== 'inactive') recorder.stop();
+    } catch {
+      /* already stopped */
+    }
+    this.recordingStream?.getTracks().forEach((track) => track.stop());
+    this.recordingStream = null;
+    if (this.recordingTimer) clearInterval(this.recordingTimer);
+    this.recordingTimer = null;
+    document.querySelectorAll('.composer__mic.is-recording').forEach((node) => {
+      node.classList.remove('is-recording');
+    });
+    this.renderAttachmentPreview();
   }
 
   private updateSendState(): void {
@@ -2106,6 +2222,7 @@ export class App {
       type: 'text',
       maxlength: 64,
       value: group.name,
+      'aria-label': 'Название группы',
       'data-testid': 'group-settings-name',
     });
     const description = h('textarea', {
@@ -2113,6 +2230,7 @@ export class App {
       rows: 3,
       maxlength: 300,
       placeholder: 'Описание группы',
+      'aria-label': 'Описание группы',
       'data-testid': 'group-settings-description',
       value: group.description || '',
     });
@@ -2129,6 +2247,8 @@ export class App {
       type: 'file',
       accept: 'image/*',
       class: 'settings__avatar-input',
+      tabindex: -1,
+      'aria-hidden': 'true',
       'data-testid': 'group-settings-avatar-input',
     });
     const avatarPick = h(
@@ -2137,13 +2257,16 @@ export class App {
       'Фото',
     );
     avatarPick.addEventListener('click', () => avatarInput.click());
+    let avatarToken = 0;
     avatarInput.addEventListener('change', () => {
       const file = avatarInput.files?.[0];
       avatarInput.value = '';
       if (!file) return;
+      const token = ++avatarToken;
       void (async () => {
+        let bitmap: ImageBitmap | null = null;
         try {
-          const bitmap = await createImageBitmap(file);
+          bitmap = await createImageBitmap(file);
           const size = Math.min(bitmap.width, bitmap.height);
           const canvas = document.createElement('canvas');
           canvas.width = 160;
@@ -2161,11 +2284,13 @@ export class App {
             160,
             160,
           );
-          bitmap.close();
+          if (token !== avatarToken) return;
           avatar = canvas.toDataURL('image/jpeg', 0.7);
           renderPreview();
         } catch {
-          toastError('Не удалось прочитать изображение.');
+          if (token === avatarToken) toastError('Не удалось прочитать изображение.');
+        } finally {
+          bitmap?.close();
         }
       })();
     });
@@ -3168,6 +3293,7 @@ export class App {
         if (this.activeChat === update.chatId && this.renderedChat === update.chatId) {
           this.renderMessages({ animate: true });
           this.updateChatHeader();
+          this.renderReplyBar();
         }
         this.renderChatList();
         this.updateTitle();
@@ -3383,9 +3509,16 @@ export class App {
   async enable2FA(password: string, totpSecret: string, recoveryCode: string): Promise<void> {
     if (!this.store.identity?.sk) throw new Error('Нет активного ключа');
     const account = await enableProtection(this.store.identity, password, totpSecret, recoveryCode);
-    this.account = account;
     this.store.persistSecret = false;
-    this.store.saveIdentity();
+    if (!this.store.saveIdentity()) {
+      // Keep the old plaintext key and explicitly roll the 2FA flag back
+      // rather than claiming protection that is not actually active.
+      resetProtection(account);
+      this.store.persistSecret = true;
+      this.account = loadAccount();
+      throw new Error('Не удалось сохранить защищённый ключ');
+    }
+    this.account = account;
   }
 
   async disable2FA(password: string): Promise<void> {
@@ -3395,16 +3528,21 @@ export class App {
     if (!this.store.identity) throw new Error('Профиль не загружен');
     this.store.identity.sk = sk;
     this.store.persistSecret = true;
-    this.store.saveIdentity();
+    if (!this.store.saveIdentity()) throw new Error('Не удалось сохранить ключ');
     this.account = loadAccount();
+    this.store.persistSecret = !(this.account?.protected ?? false);
   }
 
   async logout(): Promise<void> {
+    this.abortVoiceRecording();
     const account = this.account ?? loadAccount();
     this.store.saveDrafts();
     if (account?.protected) {
       this.store.persistSecret = false;
-      this.store.saveIdentity();
+      if (!this.store.saveIdentity()) {
+        this.store.persistSecret = true;
+        throw new Error('Не удалось безопасно заблокировать ключ');
+      }
       if (this.store.identity) this.store.identity.sk = '';
     }
     this.messenger?.shutdown();
@@ -3412,6 +3550,7 @@ export class App {
     this.started = false;
     this.activeChat = null;
     this.renderedChat = null;
+    wipeConversationKeys();
     closeAllModals();
     setLocked(true);
     this.account = loadAccount() ?? account;
@@ -3421,6 +3560,7 @@ export class App {
 
   afterContactRemoved(pk: string): void {
     if (this.activeChat === pk) {
+      this.abortVoiceRecording();
       this.activeChat = null;
       this.renderedChat = null;
       this.renderedIds.clear();
@@ -3432,9 +3572,12 @@ export class App {
     this.updateTitle();
   }
 
-  resetAll(): void {
+  async resetAll(): Promise<void> {
+    this.abortVoiceRecording();
     this.messenger?.shutdown();
     this.messenger = null;
+    wipeConversationKeys();
+    await clearMediaStore();
     this.store.resetAll();
     window.location.reload();
   }

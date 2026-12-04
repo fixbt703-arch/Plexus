@@ -18,6 +18,18 @@ export interface ModalHandle {
 
 const stack: ModalHandle[] = [];
 let scrollLocks = 0;
+let modalSequence = 0;
+
+function focusableElements(card: HTMLElement): HTMLElement[] {
+  const selector =
+    'a[href], button:not([disabled]), input:not([disabled]):not([type="file"]), textarea:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
+  return Array.from(card.querySelectorAll<HTMLElement>(selector)).filter(
+    (element) =>
+      !element.hasAttribute('hidden') &&
+      element.getAttribute('aria-hidden') !== 'true' &&
+      element.getClientRects().length > 0,
+  );
+}
 
 function lockScroll(): void {
   scrollLocks++;
@@ -32,11 +44,14 @@ function unlockScroll(): void {
 export function openModal(options: ModalOptions): ModalHandle {
   const root = h('div', { class: `modal ${options.className ?? ''}` });
   const backdrop = h('div', { class: 'modal__backdrop' });
+  const titleId = `plexus-modal-title-${++modalSequence}`;
   const card = h('div', {
     class: `modal__card${options.wide ? ' modal__card--wide' : ''}`,
     role: 'dialog',
     'aria-modal': 'true',
     tabindex: -1,
+    'aria-labelledby': options.title ? titleId : undefined,
+    'aria-label': options.title ? undefined : 'Диалог',
   });
 
   if (options.title) {
@@ -46,7 +61,7 @@ export function openModal(options: ModalOptions): ModalHandle {
       h(
         'div',
         { class: 'modal__titles' },
-        h('h2', { class: 'modal__title', text: options.title }),
+        h('h2', { class: 'modal__title', id: titleId, text: options.title }),
         options.subtitle ? h('p', { class: 'modal__subtitle', text: options.subtitle }) : null,
       ),
       h(
@@ -82,6 +97,8 @@ export function openModal(options: ModalOptions): ModalHandle {
   root.append(backdrop, card);
   document.getElementById('modal-root')?.append(root);
   lockScroll();
+  const previouslyFocused =
+    document.activeElement instanceof HTMLElement ? document.activeElement : null;
 
   let closed = false;
   const close = (): void => {
@@ -93,14 +110,34 @@ export function openModal(options: ModalOptions): ModalHandle {
     window.setTimeout(() => root.remove(), 200);
     const index = stack.findIndex((item) => item.root === root);
     if (index >= 0) stack.splice(index, 1);
+    if (previouslyFocused?.isConnected) previouslyFocused.focus({ preventScroll: true });
     options.onClose?.();
   };
 
   const onKey = (event: KeyboardEvent): void => {
-    if (event.key !== 'Escape') return;
     if (stack[stack.length - 1]?.root !== root) return;
-    event.stopPropagation();
-    close();
+    if (event.key === 'Escape') {
+      event.stopPropagation();
+      close();
+      return;
+    }
+    if (event.key !== 'Tab') return;
+    const focusables = focusableElements(card);
+    if (!focusables.length) {
+      event.preventDefault();
+      card.focus({ preventScroll: true });
+      return;
+    }
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    const active = document.activeElement as HTMLElement | null;
+    if (event.shiftKey && (active === first || !card.contains(active))) {
+      event.preventDefault();
+      last.focus({ preventScroll: true });
+    } else if (!event.shiftKey && (active === last || !card.contains(active))) {
+      event.preventDefault();
+      first.focus({ preventScroll: true });
+    }
   };
 
   backdrop.addEventListener('click', close);
@@ -111,10 +148,13 @@ export function openModal(options: ModalOptions): ModalHandle {
 
   requestAnimationFrame(() => {
     root.classList.add('is-open');
-    const focusTarget =
-      card.querySelector<HTMLElement>('[autofocus]') ??
-      card.querySelector<HTMLElement>('input, textarea, select') ??
-      card;
+    const auto = card.querySelector<HTMLElement>('[autofocus]');
+    const field = Array.from(
+      card.querySelectorAll<HTMLElement>(
+        'input:not([type="file"]):not([disabled]), textarea:not([disabled]), select:not([disabled])',
+      ),
+    ).find((element) => element.getClientRects().length > 0);
+    const focusTarget = auto ?? field ?? focusableElements(card)[0] ?? card;
     focusTarget.focus({ preventScroll: true });
   });
 

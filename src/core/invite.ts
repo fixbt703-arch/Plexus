@@ -80,9 +80,8 @@ export function parseInvite(raw: string): InviteInfo | null {
     if (pk) return { pk, name: '', color: 'blue' };
   }
 
-  const hexMatch = input.match(/\b[0-9a-f]{64}\b/i);
-  if (hexMatch) {
-    return { pk: hexMatch[0].toLowerCase(), name: '', color: 'blue' };
+  if (/^[0-9a-f]{64}$/i.test(input)) {
+    return { pk: input.toLowerCase(), name: '', color: 'blue' };
   }
 
   return null;

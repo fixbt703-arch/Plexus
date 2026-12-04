@@ -54,6 +54,15 @@ describe('vault encryption', () => {
     await expect(unlockVault(blob, PASSWORD)).resolves.toEqual({ sk: SK, totpSecret: secret });
   });
 
+  it('rejects secp256k1 scalars that cannot produce a public key', async () => {
+    await expect(createVault('0'.repeat(64), PASSWORD, null, FAST)).rejects.toThrow(
+      /secret key|scalar/i,
+    );
+    await expect(
+      createVault('f'.repeat(64), PASSWORD, null, FAST),
+    ).rejects.toThrow(/secret key|scalar/i);
+  });
+
   it('rejects a wrong password without leaking it in the error', async () => {
     const blob = await createVault(SK, PASSWORD, null, FAST);
     const wrong = 'definitely-wrong-password';

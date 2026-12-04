@@ -74,7 +74,11 @@ test('a video call connects over encrypted relay signaling and can be ended', as
   });
   await expect(pageB.locator('[data-testid="call-overlay"]')).toContainText('Входящий видеозвонок');
   await pageB.screenshot({ path: 'tests/screens/call-incoming.png' });
-  await pageB.click('[data-testid="call-accept"]');
+  await pageB.evaluate(() => {
+    const button = document.querySelector<HTMLButtonElement>('[data-testid="call-accept"]');
+    button?.click();
+    button?.click();
+  });
 
   await expect(pageA.locator('[data-testid="call-overlay"][data-phase="active"]')).toBeVisible({
     timeout: 30_000,
@@ -108,7 +112,6 @@ test('a video call connects over encrypted relay signaling and can be ended', as
   await expect(pageA.locator('[data-testid="call-overlay"]')).toHaveCount(0, { timeout: 10_000 });
   await expect(pageB.locator('[data-testid="call-overlay"]')).toHaveCount(0, { timeout: 10_000 });
 
-  await pageA.waitForTimeout(2200);
   await pageA.click('[data-testid="call-audio"]');
   await expect(pageB.locator('[data-testid="call-overlay"][data-phase="incoming"]')).toBeVisible({
     timeout: 20_000,

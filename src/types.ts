@@ -49,6 +49,9 @@ export interface GroupInfo {
   createdBy: string;
   description?: string;
   avatar?: string;
+  revision?: number;
+  updatedAt?: number;
+  previousKeys?: string[];
 }
 
 export interface Contact {
@@ -61,6 +64,7 @@ export interface Contact {
   avatar?: string;
   about?: string;
   username?: string;
+  profileUpdatedAt?: number;
 }
 
 export type CallMedia = 'audio' | 'video';

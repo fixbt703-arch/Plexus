@@ -24,7 +24,7 @@ import { icon } from './icons';
 import { confirmDialog, openModal, type ModalHandle } from './modal';
 import { toast, toastError } from './toast';
 
-const VERSION = '1.0.0';
+const VERSION = '1.0.1';
 
 function settingsSection(title: string, ...children: Node[]): HTMLElement {
   return h(
@@ -36,6 +36,9 @@ function settingsSection(title: string, ...children: Node[]): HTMLElement {
 }
 
 function settingRow(title: string, description: string | null, control: Node): HTMLElement {
+  if (control instanceof HTMLElement && !control.getAttribute('aria-label')) {
+    control.setAttribute('aria-label', title);
+  }
   return h(
     'div',
     { class: 'setting-row' },
@@ -385,6 +388,7 @@ export function openSettingsDialog(app: App): ModalHandle {
     maxlength: 32,
     value: identity.name,
     autocomplete: 'off',
+    'aria-label': 'Имя',
     'data-testid': 'settings-name',
   });
   const profileUsername = h('input', {
@@ -394,6 +398,7 @@ export function openSettingsDialog(app: App): ModalHandle {
     value: identity.username || '',
     placeholder: 'username',
     autocomplete: 'off',
+    'aria-label': '@username',
     'data-testid': 'settings-username',
   });
   const profileAbout = h('textarea', {
@@ -401,6 +406,7 @@ export function openSettingsDialog(app: App): ModalHandle {
     maxlength: 200,
     rows: 2,
     placeholder: 'Пара слов о себе',
+    'aria-label': 'О себе',
     'data-testid': 'settings-about',
     value: identity.about || '',
   });
@@ -416,6 +422,8 @@ export function openSettingsDialog(app: App): ModalHandle {
     type: 'file',
     accept: 'image/*',
     class: 'settings__avatar-input',
+    tabindex: -1,
+    'aria-hidden': 'true',
     'data-testid': 'settings-avatar-input',
   });
   const avatarPick = h(
@@ -433,13 +441,16 @@ export function openSettingsDialog(app: App): ModalHandle {
     profileAvatar = '';
     renderAvatarPreview();
   });
+  let avatarToken = 0;
   avatarInput.addEventListener('change', () => {
     const file = avatarInput.files?.[0];
     avatarInput.value = '';
     if (!file) return;
+    const token = ++avatarToken;
     void (async () => {
+      let bitmap: ImageBitmap | null = null;
       try {
-        const bitmap = await createImageBitmap(file);
+        bitmap = await createImageBitmap(file);
         const size = Math.min(bitmap.width, bitmap.height);
         const canvas = document.createElement('canvas');
         canvas.width = 160;
@@ -457,11 +468,13 @@ export function openSettingsDialog(app: App): ModalHandle {
           160,
           160,
         );
-        bitmap.close();
+        if (token !== avatarToken) return;
         profileAvatar = canvas.toDataURL('image/jpeg', 0.7);
         renderAvatarPreview();
       } catch {
-        toastError('Не удалось прочитать изображение.');
+        if (token === avatarToken) toastError('Не удалось прочитать изображение.');
+      } finally {
+        bitmap?.close();
       }
     })();
   });
@@ -698,6 +711,7 @@ export function openSettingsDialog(app: App): ModalHandle {
     spellcheck: false,
     autocomplete: 'off',
     value: app.store.settings.turnUrl,
+    'aria-label': 'TURN URL',
     'data-testid': 'turn-url',
   });
   const turnUsername = h('input', {
@@ -706,6 +720,7 @@ export function openSettingsDialog(app: App): ModalHandle {
     placeholder: 'Логин TURN',
     autocomplete: 'off',
     value: app.store.settings.turnUsername,
+    'aria-label': 'TURN username',
     'data-testid': 'turn-username',
   });
   const turnCredential = h('input', {
@@ -714,6 +729,7 @@ export function openSettingsDialog(app: App): ModalHandle {
     placeholder: 'Пароль TURN',
     autocomplete: 'new-password',
     value: app.store.settings.turnCredential,
+    'aria-label': 'TURN credential',
     'data-testid': 'turn-credential',
   });
   const saveTurn = (): void => {

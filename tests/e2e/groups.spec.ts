@@ -145,5 +145,14 @@ test('a three-person encrypted group exchanges messages and survives reload', as
   await pages[1].waitForTimeout(700);
   await pages[1].screenshot({ path: 'tests/screens/group-chat.png' });
 
+  await pages[1].click('[data-testid="chat-menu"]');
+  await pages[1].locator('.popover__item').filter({ hasText: 'Покинуть группу' }).click();
+  await pages[1].locator('.modal--dialog').getByRole('button', { name: 'Покинуть' }).click();
+  await expect(pages[1].locator('[data-testid="chat-row"]')).toHaveCount(0);
+  await pages[1].reload();
+  await pages[1].waitForSelector('.shell');
+  await pages[1].waitForTimeout(1800);
+  await expect(pages[1].locator('[data-testid="chat-row"]')).toHaveCount(0);
+
   await Promise.all(contexts.map((context) => context.close()));
 });

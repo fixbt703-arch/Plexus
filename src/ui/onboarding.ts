@@ -3,7 +3,11 @@ import { brandMark } from './brand';
 import { icon } from './icons';
 
 export interface OnboardingHandlers {
-  onCreate: (name: string, color: string, username: string) => string | null;
+  onCreate: (
+    name: string,
+    color: string,
+    username: string,
+  ) => Promise<string | null> | string | null;
   onImport: (nsec: string, name: string, color: string) => string | null;
 }
 
@@ -30,6 +34,7 @@ export function createOnboarding(handlers: OnboardingHandlers): HTMLElement {
     placeholder: 'Например, Аня',
     autocomplete: 'off',
     autofocus: true,
+    'aria-label': 'Как вас зовут',
     'data-testid': 'onboarding-name',
   });
   const usernameInput = h('input', {
@@ -40,6 +45,7 @@ export function createOnboarding(handlers: OnboardingHandlers): HTMLElement {
     placeholder: 'anya',
     autocomplete: 'off',
     spellcheck: false,
+    'aria-label': '@username для поиска',
     'data-testid': 'onboarding-username',
   });
   const preview = h('div', { class: 'avatar avatar--xl onboarding__preview' });
@@ -106,6 +112,7 @@ export function createOnboarding(handlers: OnboardingHandlers): HTMLElement {
     placeholder: 'nsec1…',
     autocomplete: 'off',
     spellcheck: false,
+    'aria-label': 'Ключ доступа',
     'data-testid': 'onboarding-key',
   });
   const importName = h('input', {
@@ -114,6 +121,7 @@ export function createOnboarding(handlers: OnboardingHandlers): HTMLElement {
     maxlength: 32,
     placeholder: 'Ваше имя (необязательно)',
     autocomplete: 'off',
+    'aria-label': 'Имя',
   });
   const importButton = h(
     'button',
@@ -166,8 +174,9 @@ export function createOnboarding(handlers: OnboardingHandlers): HTMLElement {
     else nameInput.focus();
   };
 
-  createForm.addEventListener('submit', (event) => {
+  createForm.addEventListener('submit', async (event) => {
     event.preventDefault();
+    if (createButton.disabled) return;
     error.textContent = '';
     const name = nameInput.value.trim();
     if (!name) {
@@ -184,8 +193,16 @@ export function createOnboarding(handlers: OnboardingHandlers): HTMLElement {
       usernameInput.focus();
       return;
     }
-    const message = handlers.onCreate(name, color, username);
-    if (message) error.textContent = message;
+    createButton.disabled = true;
+    const label = createButton.firstChild;
+    if (label instanceof Text) label.textContent = 'Проверяем… ';
+    try {
+      const message = await handlers.onCreate(name, color, username);
+      if (message) error.textContent = message;
+    } finally {
+      createButton.disabled = false;
+      if (label instanceof Text) label.textContent = 'Создать профиль';
+    }
   });
 
   importForm.addEventListener('submit', (event) => {

@@ -42,6 +42,7 @@ interface PeerSession {
   pendingIce: RTCIceCandidateInit[];
   restartCount: number;
   disconnectTimer: ReturnType<typeof setTimeout> | null;
+  reconnectTimer: ReturnType<typeof setTimeout> | null;
 }
 
 interface GroupSession {
@@ -67,6 +68,8 @@ interface GroupSession {
   screenSharing: boolean;
   cameraTrack: MediaStreamTrack | null;
   screenTrack: MediaStreamTrack | null;
+  accepting: boolean;
+  sharingPending: boolean;
   error?: string;
 }
 
@@ -74,6 +77,7 @@ interface GroupCallOptions {
   send: (peer: string, wire: WireCall) => void;
   iceServers: () => RTCIceServer[];
   onUpdate: (snapshot: GroupCallSnapshot | null) => void;
+  onEnded?: (callId: string) => void;
 }
 
 const INVITE_TIMEOUT = 45_000;
@@ -233,6 +237,8 @@ export class GroupCallManager {
       screenSharing: false,
       cameraTrack: null,
       screenTrack: null,
+      accepting: false,
+      sharingPending: false,
     };
   }
 
@@ -242,6 +248,47 @@ export class GroupCallManager {
       if (this.current !== session) return;
       onTimeout();
     }, ms);
+  }
+
+  private settleCall(session: GroupSession): void {
+    if (this.current !== session) return;
+    const self = this.identity?.pk ?? '';
+    const others = session.members.filter((pk) => pk !== self);
+    const pending = others.filter((pk) => {
+      const state = session.states.get(pk);
+      return state === 'ringing' || state === 'connecting';
+    });
+    const connected = others.some((pk) => session.states.get(pk) === 'connected');
+    const alive = others.some((pk) => {
+      const state = session.states.get(pk);
+      return state === 'ringing' || state === 'connecting' || state === 'connected';
+    });
+    if (!alive) {
+      this.finish(session.phase === 'active' ? 'Все вышли из звонка' : 'Звонок завершён', false);
+      return;
+    }
+    if (!pending.length) {
+      if (session.timeout) clearTimeout(session.timeout);
+      session.timeout = null;
+      return;
+    }
+    if (!connected) return;
+    if (session.timeout) clearTimeout(session.timeout);
+    session.timeout = setTimeout(() => {
+      if (this.current !== session) return;
+      for (const pk of pending) {
+        if (session.states.get(pk) === 'connected') continue;
+        session.states.set(pk, 'failed');
+        const peer = session.peers.get(pk);
+        if (peer) {
+          peer.pc.close();
+          session.peers.delete(pk);
+        }
+      }
+      session.timeout = null;
+      this.emit();
+      this.settleCall(session);
+    }, 15_000);
   }
 
   private ensurePeer(session: GroupSession, peer: string): PeerSession {
@@ -256,6 +303,7 @@ export class GroupCallManager {
       pendingIce: [],
       restartCount: 0,
       disconnectTimer: null,
+      reconnectTimer: null,
     };
     session.peers.set(peer, state);
     session.states.set(peer, 'connecting');
@@ -290,13 +338,14 @@ export class GroupCallManager {
       if (this.current !== session) return;
       if (state.disconnectTimer) clearTimeout(state.disconnectTimer);
       state.disconnectTimer = null;
+      if (state.reconnectTimer) clearTimeout(state.reconnectTimer);
+      state.reconnectTimer = null;
       if (pc.connectionState === 'connected') {
         state.state = 'connected';
         session.states.set(peer, 'connected');
         if (!session.startedAt) session.startedAt = Date.now();
         session.phase = 'active';
-        if (session.timeout) clearTimeout(session.timeout);
-        session.timeout = null;
+        this.settleCall(session);
         this.emit();
       } else if (pc.connectionState === 'disconnected' || pc.connectionState === 'failed') {
         const initiator = (this.identity?.pk || '') < peer;
@@ -306,9 +355,15 @@ export class GroupCallManager {
           if (initiator) {
             void this.restartPeer(session, peer, state);
           } else {
-            state.state = 'failed';
-            session.states.set(peer, 'failed');
-            this.emit();
+            // The other side is responsible for the ICE restart. Give it time
+            // to reconnect; otherwise fail only this participant.
+            state.reconnectTimer = setTimeout(() => {
+              if (this.current !== session || pc.connectionState === 'connected') return;
+              state.state = 'failed';
+              session.states.set(peer, 'failed');
+              this.settleCall(session);
+              this.emit();
+            }, 12_000);
           }
         }, 5000);
         this.emit();
@@ -372,7 +427,11 @@ export class GroupCallManager {
       this.finish('Нет доступа к микрофону или камере.', true);
       return false;
     }
-    if (this.current !== session) return false;
+    if (this.current !== session || session.phase !== 'outgoing') {
+      for (const track of session.local?.getTracks() ?? []) track.stop();
+      session.local = null;
+      return false;
+    }
     session.cameraTrack = session.local?.getVideoTracks()[0] ?? null;
     this.broadcast(session, 'invite');
     this.initiateOffers(session);
@@ -435,7 +494,7 @@ export class GroupCallManager {
     for (const item of wire.names ?? []) session.roster.set(item.pk, item.name);
 
     if (wire.action === 'invite') {
-      if (session.phase === 'incoming' || session.phase === 'outgoing') {
+      if (session.direction === 'in' && session.phase === 'incoming') {
         session.initiator = from;
       }
       this.emit();
@@ -454,6 +513,8 @@ export class GroupCallManager {
     if (wire.action === 'answer') {
       const peer = session.peers.get(from);
       if (!peer || !wire.sdp) return;
+      if (peer.reconnectTimer) clearTimeout(peer.reconnectTimer);
+      peer.reconnectTimer = null;
       try {
         await peer.pc.setRemoteDescription({ type: 'answer', sdp: wire.sdp });
         await this.flushIce(peer);
@@ -506,12 +567,20 @@ export class GroupCallManager {
       return;
     }
     state.restartCount++;
+    if (state.reconnectTimer) clearTimeout(state.reconnectTimer);
     try {
       const offer = await state.pc.createOffer({ iceRestart: true });
       await state.pc.setLocalDescription(offer);
       this.send(session, peer, this.wire(session, 'offer', { sdp: offer.sdp }));
       state.state = 'connecting';
       session.states.set(peer, 'connecting');
+      state.reconnectTimer = setTimeout(() => {
+        if (this.current !== session || state.pc.connectionState === 'connected') return;
+        state.state = 'failed';
+        session.states.set(peer, 'failed');
+        this.settleCall(session);
+        this.emit();
+      }, 12_000);
       this.emit();
     } catch {
       state.state = 'failed';
@@ -522,6 +591,8 @@ export class GroupCallManager {
 
   private async answerOffer(session: GroupSession, from: string, sdp: string): Promise<void> {
     const peer = this.ensurePeer(session, from);
+    if (peer.reconnectTimer) clearTimeout(peer.reconnectTimer);
+    peer.reconnectTimer = null;
     try {
       await peer.pc.setRemoteDescription({ type: 'offer', sdp });
       await this.flushIce(peer);
@@ -550,15 +621,23 @@ export class GroupCallManager {
 
   async accept(): Promise<void> {
     const session = this.current;
-    if (!session || session.phase !== 'incoming') return;
+    if (!session || session.phase !== 'incoming' || session.accepting) return;
+    session.accepting = true;
     if (session.timeout) clearTimeout(session.timeout);
     session.timeout = null;
     if (!(await this.ensureLocal(session))) {
+      session.accepting = false;
       this.broadcast(session, 'reject', { reason: 'media' });
       this.finish('Нет доступа к микрофону или камере.', false);
       return;
     }
-    if (this.current !== session) return;
+    if (this.current !== session || session.phase !== 'incoming') {
+      session.accepting = false;
+      for (const track of session.local?.getTracks() ?? []) track.stop();
+      session.local = null;
+      return;
+    }
+    session.accepting = false;
     session.cameraTrack = session.local?.getVideoTracks()[0] ?? null;
     session.phase = 'connecting';
     const queued = Array.from(session.pendingOffers.entries());
@@ -597,6 +676,7 @@ export class GroupCallManager {
     }
     session.pendingOffers.delete(peer);
     if (existing?.disconnectTimer) clearTimeout(existing.disconnectTimer);
+    if (existing?.reconnectTimer) clearTimeout(existing.reconnectTimer);
     this.emit();
     if (
       peer === session.initiator &&
@@ -614,7 +694,9 @@ export class GroupCallManager {
     });
     if (!alive) {
       this.finish(session.phase === 'active' ? 'Все вышли из звонка' : 'Звонок завершён', false);
+      return;
     }
+    this.settleCall(session);
   }
 
   toggleMute(): void {
@@ -627,23 +709,28 @@ export class GroupCallManager {
 
   toggleCamera(): void {
     const session = this.current;
-    if (!session?.local) return;
-    const tracks = session.local.getVideoTracks();
-    if (!tracks.length) return;
+    if (!session?.cameraTrack) return;
     session.cameraOff = !session.cameraOff;
-    for (const track of tracks) track.enabled = !session.cameraOff;
+    session.cameraTrack.enabled = !session.cameraOff;
     this.emit();
   }
 
   async toggleScreenShare(): Promise<void> {
     const session = this.current;
-    if (!session || !session.video) return;
+    if (!session || session.phase !== 'active' || !session.video) return;
+    if (session.sharingPending) return;
     if (session.screenSharing) {
       this.stopScreen(session);
       return;
     }
+    session.sharingPending = true;
+    let display: MediaStream | null = null;
     try {
-      const display = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
+      display = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
+      if (this.current !== session || session.phase !== 'active') {
+        for (const track of display.getTracks()) track.stop();
+        return;
+      }
       const track = display.getVideoTracks()[0];
       if (!track) return;
       session.screenTrack = track;
@@ -651,6 +738,10 @@ export class GroupCallManager {
       for (const peer of session.peers.values()) {
         const sender = peer.pc.getSenders().find((item) => item.track?.kind === 'video');
         if (sender) await sender.replaceTrack(track);
+      }
+      if (this.current !== session || session.phase !== 'active') {
+        track.stop();
+        return;
       }
       const oldVideo = session.local?.getVideoTracks()[0];
       if (session.local && oldVideo) {
@@ -660,12 +751,19 @@ export class GroupCallManager {
       track.onended = () => this.stopScreen(session);
       this.emit();
     } catch {
+      for (const track of display?.getTracks() ?? []) track.stop();
+      session.screenTrack?.stop();
+      session.screenTrack = null;
+      session.screenSharing = false;
       this.emit();
+    } finally {
+      session.sharingPending = false;
     }
   }
 
   private stopScreen(session: GroupSession): void {
     if (!session.screenSharing) return;
+    if (session.cameraTrack) session.cameraTrack.enabled = !session.cameraOff;
     for (const peer of session.peers.values()) {
       const sender = peer.pc.getSenders().find((item) => item.track?.kind === 'video');
       if (sender && session.cameraTrack) void sender.replaceTrack(session.cameraTrack);
@@ -685,33 +783,43 @@ export class GroupCallManager {
     if (notify) this.broadcast(session, 'leave');
     if (session.timeout) clearTimeout(session.timeout);
     session.timeout = null;
-    for (const peer of session.peers.values()) peer.pc.close();
+    for (const peer of session.peers.values()) {
+      if (peer.disconnectTimer) clearTimeout(peer.disconnectTimer);
+      if (peer.reconnectTimer) clearTimeout(peer.reconnectTimer);
+      peer.pc.close();
+    }
     session.peers.clear();
     for (const track of session.local?.getTracks() ?? []) track.stop();
     session.local = null;
     session.screenTrack?.stop();
     session.screenTrack = null;
+    session.screenSharing = false;
+    session.cameraTrack?.stop();
+    session.cameraTrack = null;
     session.phase = 'ended';
     session.error = reason;
+    this.options.onEnded?.(session.id);
     this.emit();
-    const ended = session;
-    setTimeout(() => {
-      if (this.current === ended) {
-        this.current = null;
-        this.emit();
-      }
-    }, 1600);
+    this.current = null;
   }
 
   dispose(): void {
-    this.disposed = true;
     const session = this.current;
     if (session) {
+      this.broadcast(session, 'leave');
       if (session.timeout) clearTimeout(session.timeout);
-      for (const peer of session.peers.values()) peer.pc.close();
+      for (const peer of session.peers.values()) {
+        if (peer.disconnectTimer) clearTimeout(peer.disconnectTimer);
+        if (peer.reconnectTimer) clearTimeout(peer.reconnectTimer);
+        peer.pc.close();
+      }
       for (const track of session.local?.getTracks() ?? []) track.stop();
       session.screenTrack?.stop();
+      session.cameraTrack?.stop();
+      session.screenSharing = false;
+      this.options.onEnded?.(session.id);
     }
+    this.disposed = true;
     this.current = null;
     this.emit();
   }

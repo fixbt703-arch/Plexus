@@ -78,6 +78,8 @@ function bytesToHex(bytes: Uint8Array): string {
   return out;
 }
 
+import { publicKeyFromSecret } from './crypto';
+
 /** Base64url without padding. Chunked so large payloads never hit the argument limit. */
 function bytesToBase64url(bytes: Uint8Array): string {
   let binary = '';
@@ -114,6 +116,11 @@ function validateSecretKey(sk: string): string {
   if (typeof sk !== 'string') throw new Error('Invalid secret key: expected 64 hex characters');
   const trimmed = sk.trim();
   if (!HEX_64.test(trimmed)) throw new Error('Invalid secret key: expected 64 hex characters');
+  try {
+    publicKeyFromSecret(trimmed);
+  } catch {
+    throw new Error('Invalid secret key: scalar is outside the secp256k1 range');
+  }
   return trimmed;
 }
 
@@ -208,6 +215,11 @@ function parseVaultContents(value: unknown): VaultContents {
   if (value === null || typeof value !== 'object') throw new Error(UNLOCK_ERROR);
   const raw = value as Record<string, unknown>;
   if (typeof raw.sk !== 'string' || !HEX_64.test(raw.sk)) throw new Error(UNLOCK_ERROR);
+  try {
+    publicKeyFromSecret(raw.sk);
+  } catch {
+    throw new Error(UNLOCK_ERROR);
+  }
   if (raw.totpSecret === null) return { sk: raw.sk, totpSecret: null };
   if (typeof raw.totpSecret !== 'string') throw new Error(UNLOCK_ERROR);
   try {

@@ -87,8 +87,8 @@ export function loadAccount(): LocalAccount | null {
   };
 }
 
-export function saveAccount(account: LocalAccount): void {
-  saveJSON(ACCOUNT_KEY, account);
+export function saveAccount(account: LocalAccount): boolean {
+  return saveJSON(ACCOUNT_KEY, account);
 }
 
 export function clearAccount(): void {
@@ -165,7 +165,7 @@ export async function enableProtection(
     recoveryHash,
     lastLoginAt: Date.now(),
   };
-  saveAccount(account);
+  if (!saveAccount(account)) throw new Error('Не удалось сохранить настройки 2FA');
   return account;
 }
 
@@ -199,24 +199,26 @@ export async function unlockWithPassword(
 export async function disableProtection(account: LocalAccount, password: string): Promise<string> {
   if (!account.vault) throw new Error('2FA не настроена');
   const contents = await unlockVault(account.vault, password);
-  saveAccount({
-    pk: account.pk,
-    name: account.name,
-    color: account.color,
-    createdAt: account.createdAt,
-    protected: false,
-    lastLoginAt: Date.now(),
-  });
+  if (
+    !saveAccount({
+      ...account,
+      protected: false,
+      vault: undefined,
+      recoveryHash: undefined,
+      lastLoginAt: Date.now(),
+    })
+  ) {
+    throw new Error('Не удалось сохранить отключение 2FA');
+  }
   return contents.sk;
 }
 
-export function resetProtection(account: LocalAccount): void {
-  saveAccount({
-    pk: account.pk,
-    name: account.name,
-    color: account.color,
-    createdAt: account.createdAt,
+export function resetProtection(account: LocalAccount): boolean {
+  return saveAccount({
+    ...account,
     protected: false,
+    vault: undefined,
+    recoveryHash: undefined,
     lastLoginAt: Date.now(),
   });
 }

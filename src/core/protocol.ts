@@ -144,12 +144,13 @@ export interface WireProfile {
   avatar?: string;
   about?: string;
   username?: string;
+  updatedAt?: number;
 }
 
 export interface WireCall {
   v: 1;
   t: 'call';
-  action: 'invite' | 'offer' | 'answer' | 'ice' | 'end' | 'leave' | 'reject';
+  action: 'invite' | 'offer' | 'answer' | 'ice' | 'end' | 'leave' | 'reject' | 'restart';
   callId: string;
   media?: CallMedia;
   sdp?: string;
@@ -375,6 +376,10 @@ export function parseWire(raw: string): Wire | null {
         avatar,
         about,
         username: /^[a-z0-9_]{3,20}$/.test(username) ? username : undefined,
+        updatedAt:
+          typeof data.updatedAt === 'number' && Number.isFinite(data.updatedAt)
+            ? Math.round(data.updatedAt)
+            : undefined,
       };
     }
     case 'call': {
@@ -386,7 +391,8 @@ export function parseWire(raw: string): Wire | null {
         data.action !== 'ice' &&
         data.action !== 'end' &&
         data.action !== 'leave' &&
-        data.action !== 'reject'
+        data.action !== 'reject' &&
+        data.action !== 'restart'
       ) {
         return null;
       }
@@ -488,6 +494,27 @@ export function parseWire(raw: string): Wire | null {
             typeof g.createdBy === 'string' && HEX64_RE.test(g.createdBy)
               ? g.createdBy.toLowerCase()
               : '',
+          revision:
+            typeof g.revision === 'number' &&
+            Number.isFinite(g.revision) &&
+            g.revision >= 0
+              ? Math.floor(g.revision)
+              : undefined,
+          updatedAt:
+            typeof g.updatedAt === 'number' && Number.isFinite(g.updatedAt)
+              ? Math.round(g.updatedAt)
+              : undefined,
+          previousKeys: Array.isArray(g.previousKeys)
+            ? Array.from(
+                new Set(
+                  g.previousKeys.filter(
+                    (key): key is string => typeof key === 'string' && HEX64_RE.test(key),
+                  ),
+                ),
+              )
+                .slice(0, 3)
+                .map((key) => key.toLowerCase())
+            : undefined,
           description: safeTrim(g.description, 300) || undefined,
           avatar:
             typeof g.avatar === 'string' &&

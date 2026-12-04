@@ -145,6 +145,13 @@ test('Plexus web build: messaging, replies, deletion, persistence, theme and mob
   // Mobile drawer navigation.
   await pageB.setViewportSize({ width: 390, height: 844 });
   await pageB.waitForTimeout(600);
+  await expect
+    .poll(() =>
+      pageB.locator('.shell').evaluate((element) => {
+        return getComputedStyle(element).gridTemplateColumns.split(' ').filter(Boolean).length;
+      }),
+    )
+    .toBe(1);
   await pageB.screenshot({ path: 'tests/screens/web-mobile-chat.png' });
   await pageB.click('[data-testid="back"]');
   await expect(pageB.locator('.shell')).not.toHaveClass(/is-chat-open/);

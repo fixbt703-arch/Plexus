@@ -56,7 +56,15 @@ import {
 import { RelayPool, type NostrFilter } from './relay';
 import { ACCENT_PALETTES, Store } from './store';
 import { createGroupId, createGroupKey, decryptGroupPayload, encryptGroupPayload } from './group';
-import { base64ToBytes, bytesToBase64, putChunk, storeBlob } from './media';
+import {
+  base64ToBytes,
+  bytesToBase64,
+  deleteMedia,
+  getBlob,
+  hasBlob,
+  putChunk,
+  storeBlob,
+} from './media';
 import { CallManager, type CallSnapshot } from './calls';
 import { GroupCallManager, type GroupCallSnapshot } from './groupCall';
 import { loadJSON, saveJSON, shortKey, throttle, uid } from './utils';
@@ -99,6 +107,36 @@ export class Messenger {
   private syncHash = '';
   private syncBootAt = 0;
   private pendingGroupEvents = new Map<string, Event[]>();
+  private pendingGroupKeyEvents = new Map<
+    string,
+    { at: number; timer: ReturnType<typeof setTimeout>; events: Event[] }
+  >();
+  private endedCallIds = new Map<string, number>();
+  private expectedAttachments = new Map<
+    string,
+    {
+      sender: string;
+      total: number;
+      mime: string;
+      size: number;
+      at: number;
+      timer: ReturnType<typeof setTimeout>;
+    }
+  >();
+  private pendingChunks = new Map<
+    string,
+    {
+      at: number;
+      bytes: number;
+      timer: ReturnType<typeof setTimeout>;
+      items: Array<{ wire: WireChunk; sender: string }>;
+    }
+  >();
+  private pendingChunkBytes = 0;
+  private pendingAcks = new Map<string, Map<string, AckState>>();
+  private controlOutbox: Array<{ peer: string; wire: Wire }> = [];
+  private controlFlushing = false;
+  private controlRetryTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(store: Store, options: MessengerOptions = {}) {
     this.store = store;
@@ -110,7 +148,14 @@ export class Messenger {
     const identity = this.store.identity;
     if (!identity || this.pool) return;
     const pk = identity.pk;
-    this.syncUpdatedAt = loadJSON<number>('sync.updatedAt', 0);
+    const storedSyncAt = loadJSON<number>('sync.updatedAt', 0);
+    this.syncUpdatedAt =
+      typeof storedSyncAt === 'number' &&
+      Number.isFinite(storedSyncAt) &&
+      storedSyncAt >= Date.UTC(2020, 0, 1) &&
+      storedSyncAt <= Date.now() + 5 * 60_000
+        ? storedSyncAt
+        : 0;
     this.syncBootAt = Date.now();
     const filters: NostrFilter[] = [
       { kinds: [KIND_DM], '#p': [pk], limit: 400 },
@@ -128,16 +173,28 @@ export class Messenger {
       onStatus: () => this.handleNetworkStatus(),
     });
     this.pool.start();
+    const storedOutbox = loadJSON<unknown>('control.outbox', []);
+    if (Array.isArray(storedOutbox)) {
+      for (const item of storedOutbox.slice(0, 100)) {
+        if (!item || typeof item !== 'object') continue;
+        const record = item as Record<string, unknown>;
+        if (typeof record.peer !== 'string' || !/^[0-9a-f]{64}$/i.test(record.peer)) continue;
+        const parsed = parseWire(JSON.stringify(record.wire));
+        if (parsed) this.controlOutbox.push({ peer: record.peer.toLowerCase(), wire: parsed });
+      }
+    }
     this.calls = new CallManager({
       send: (peer, wire) => this.sendCallWire(peer, wire),
       iceServers: () => this.iceServers(),
       onUpdate: (snapshot) => this.options.onCall?.(snapshot),
+      onEnded: (callId) => this.recordEndedCall(callId),
     });
     this.calls.setIdentity(identity);
     this.groupCalls = new GroupCallManager({
       send: (peer, wire) => this.sendCallWire(peer, wire),
       iceServers: () => this.iceServers(),
       onUpdate: (snapshot) => this.options.onGroupCall?.(snapshot),
+      onEnded: (callId) => this.recordEndedCall(callId),
     });
     this.groupCalls.setIdentity(identity);
     this.startPresenceLoop();
@@ -149,6 +206,7 @@ export class Messenger {
       window.addEventListener('online', this.handleOnline);
     }
     this.announcePresence();
+    void this.flushControlOutbox();
     this.emit({ type: 'connection' });
   }
 
@@ -158,6 +216,17 @@ export class Messenger {
     this.presenceTimer = null;
     if (this.ackTimer) clearTimeout(this.ackTimer);
     this.ackTimer = null;
+    this.ackQueue.clear();
+    for (const queued of this.pendingChunks.values()) clearTimeout(queued.timer);
+    this.pendingChunks.clear();
+    this.pendingChunkBytes = 0;
+    this.pendingAcks.clear();
+    for (const item of this.expectedAttachments.values()) clearTimeout(item.timer);
+    this.expectedAttachments.clear();
+    for (const queued of this.pendingGroupKeyEvents.values()) clearTimeout(queued.timer);
+    this.pendingGroupKeyEvents.clear();
+    if (this.controlRetryTimer) clearTimeout(this.controlRetryTimer);
+    this.controlRetryTimer = null;
     if (this.syncTimer) clearTimeout(this.syncTimer);
     this.syncTimer = null;
     if (this.syncLoop) clearInterval(this.syncLoop);
@@ -228,7 +297,7 @@ export class Messenger {
   setActiveChat(chatId: string | null): void {
     this.activeChat = chatId;
     if (!chatId) return;
-    this.sendPresence(chatId);
+    if (!this.store.getContact(chatId)?.group) this.sendPresence(chatId);
     if (this.visible) this.markChatRead(chatId);
   }
 
@@ -328,6 +397,31 @@ export class Messenger {
 
   getGroupCall(): GroupCallSnapshot | null {
     return this.groupCalls?.snapshot() ?? null;
+  }
+
+  private recordEndedCall(callId: string): void {
+    const now = Date.now();
+    for (const [id, at] of this.endedCallIds) {
+      if (now - at > 120_000) this.endedCallIds.delete(id);
+    }
+    this.endedCallIds.set(callId, now);
+    if (this.endedCallIds.size > 200) {
+      const oldest = this.endedCallIds.keys().next().value;
+      if (typeof oldest === 'string') this.endedCallIds.delete(oldest);
+    }
+  }
+
+  private routeCallSignalSafe(peer: string, wire: WireCall): void {
+    if (wire.action === 'end' || wire.action === 'reject' || wire.action === 'leave') {
+      this.recordEndedCall(wire.callId);
+    }
+    if (
+      (wire.action === 'offer' || wire.action === 'invite') &&
+      this.endedCallIds.has(wire.callId)
+    ) {
+      return;
+    }
+    this.routeCallSignal(peer, wire);
   }
 
   private routeCallSignal(peer: string, wire: WireCall): void {
@@ -455,16 +549,14 @@ export class Messenger {
       members: [identity.pk, ...members],
       createdAt: Date.now(),
       createdBy: identity.pk,
+      revision: 1,
+      updatedAt: Date.now(),
     };
     const contact = this.store.addGroup(group);
     this.emit({ type: 'contacts' });
     for (const member of members) {
-      try {
-        const event = buildGroupInviteEvent(identity, member, group);
-        void this.pool?.publish(event);
-      } catch {
-        /* ignore */
-      }
+      const wire: WireGroupInvite = { v: 1, t: 'ginvite', group };
+      void this.sendControl(member, wire);
     }
     return contact;
   }
@@ -568,7 +660,11 @@ export class Messenger {
       height: options.height,
       duration: options.duration,
     };
-    await storeBlob(attachment.id, file);
+    try {
+      await storeBlob(attachment.id, file);
+    } catch {
+      return null;
+    }
     const message: Message = {
       id: uid(),
       chatId,
@@ -605,7 +701,14 @@ export class Messenger {
       return message;
     }
 
-    const bytes = new Uint8Array(await file.arrayBuffer());
+    let bytes: Uint8Array;
+    try {
+      bytes = new Uint8Array(await file.arrayBuffer());
+    } catch {
+      this.store.setMessageStatus(chatId, message.id, 'failed');
+      this.emit({ type: 'messages', chatId });
+      return message;
+    }
     let next = 0;
     let chunkFailed = false;
     const worker = async (): Promise<void> => {
@@ -667,7 +770,11 @@ export class Messenger {
       height: options.height,
       duration: options.duration,
     };
-    await storeBlob(attachment.id, file);
+    try {
+      await storeBlob(attachment.id, file);
+    } catch {
+      return null;
+    }
     const message: Message = {
       id: uid(),
       chatId: contact.pk,
@@ -712,7 +819,14 @@ export class Messenger {
     }
 
     const recipients = group.members.filter((pk) => pk !== identity.pk);
-    const bytes = new Uint8Array(await file.arrayBuffer());
+    let bytes: Uint8Array;
+    try {
+      bytes = new Uint8Array(await file.arrayBuffer());
+    } catch {
+      this.store.setMessageStatus(contact.pk, message.id, 'failed');
+      this.emit({ type: 'messages', chatId: contact.pk });
+      return message;
+    }
     let next = 0;
     let chunkFailed = false;
     const totalJobs = chunks * recipients.length;
@@ -746,7 +860,70 @@ export class Messenger {
     return message;
   }
 
-  private async handleChunk(wire: WireChunk): Promise<void> {
+  private isTrustedChunkSender(sender: string): boolean {
+    if (this.store.getContact(sender)) return true;
+    for (const contact of this.store.contacts.values()) {
+      if (contact.group?.members.includes(sender)) return true;
+    }
+    return false;
+  }
+
+  private expectAttachment(attachment: AttachmentMeta, sender: string): void {
+    if (!attachment) return;
+    const now = Date.now();
+    for (const [id, item] of this.expectedAttachments) {
+      if (now - item.at > 10 * 60_000) {
+        clearTimeout(item.timer);
+        this.expectedAttachments.delete(id);
+        void hasBlob(id).then((exists) => {
+          if (!exists) return deleteMedia(id);
+        });
+      }
+    }
+    const existing = this.expectedAttachments.get(attachment.id);
+    if (existing) {
+      if (existing.sender === sender) return;
+      const existingIsContact = Boolean(this.store.getContact(existing.sender));
+      const senderIsContact = Boolean(this.store.getContact(sender));
+      if (existingIsContact || !senderIsContact) return;
+    }
+    const entry = {
+      sender,
+      total: attachment.chunks,
+      mime: attachment.mime,
+      size: attachment.size,
+      at: now,
+      timer: setTimeout(() => {
+        if (this.expectedAttachments.get(attachment.id) !== entry) return;
+        this.expectedAttachments.delete(attachment.id);
+        void hasBlob(attachment.id).then((exists) => {
+          if (!exists) void deleteMedia(attachment.id);
+        });
+      }, 10 * 60_000),
+    };
+    this.expectedAttachments.set(attachment.id, entry);
+    if (this.expectedAttachments.size > 100) {
+      const oldest = this.expectedAttachments.keys().next().value;
+      if (typeof oldest === 'string') {
+        const old = this.expectedAttachments.get(oldest);
+        if (old) clearTimeout(old.timer);
+        this.expectedAttachments.delete(oldest);
+        void hasBlob(oldest).then((exists) => {
+          if (!exists) void deleteMedia(oldest);
+        });
+      }
+    }
+    const queued = this.pendingChunks.get(attachment.id);
+    if (!queued) return;
+    clearTimeout(queued.timer);
+    this.pendingChunks.delete(attachment.id);
+    this.pendingChunkBytes = Math.max(0, this.pendingChunkBytes - queued.bytes);
+    for (const item of queued.items) {
+      void this.handleChunk(item.wire, item.sender);
+    }
+  }
+
+  private async handleChunk(wire: WireChunk, sender: string): Promise<void> {
     if (
       wire.total < 1 ||
       wire.total > MAX_ATTACHMENT_CHUNKS ||
@@ -755,29 +932,208 @@ export class Messenger {
     ) {
       return;
     }
+    const expected = this.expectedAttachments.get(wire.id);
+    if (!expected) {
+      // Chunks may legitimately arrive before the attachment message. Keep a
+      // bounded global queue, then validate the sender when the message arrives.
+      const size = wire.data.length;
+      if (this.pendingChunkBytes + size > 8 * 1024 * 1024) return;
+      let queued = this.pendingChunks.get(wire.id);
+      if (!queued) {
+        if (this.pendingChunks.size >= 50) return;
+        queued = {
+          at: Date.now(),
+          bytes: 0,
+          items: [],
+          timer: setTimeout(() => {
+            const item = this.pendingChunks.get(wire.id);
+            if (!item) return;
+            clearTimeout(item.timer);
+            this.pendingChunks.delete(wire.id);
+            this.pendingChunkBytes = Math.max(0, this.pendingChunkBytes - item.bytes);
+          }, 90_000),
+        };
+        this.pendingChunks.set(wire.id, queued);
+      }
+      if (queued.items.length >= 500) return;
+      queued.items.push({ wire, sender });
+      queued.bytes += size;
+      this.pendingChunkBytes += size;
+      return;
+    }
+    if (
+      expected.sender !== sender ||
+      expected.total !== wire.total ||
+      expected.mime !== wire.mime
+    ) {
+      return;
+    }
     try {
       const bytes = base64ToBytes(wire.data);
       if (bytes.length > MEDIA_CHUNK_SIZE + 64) return;
-      await putChunk(wire.id, wire.i, wire.total, wire.mime, bytes);
+      const complete = await putChunk(wire.id, wire.i, wire.total, wire.mime, bytes);
+      if (complete) {
+        clearTimeout(expected.timer);
+        this.expectedAttachments.delete(wire.id);
+        const blob = await getBlob(wire.id);
+        if (blob && blob.size !== expected.size) {
+          // The metadata and the actual bytes disagree; never render partial
+          // or substituted media.
+          await deleteMedia(wire.id);
+        }
+      }
     } catch {
       /* ignore malformed chunk */
     }
   }
 
-  retryMessage(chatId: string, id: string): void {
+  retryMessage(chatId: string, id: string): boolean {
     const message = this.store.getMessage(chatId, id);
-    if (!message || message.dir !== 'out' || message.attachment) return;
-    if (this.store.getContact(chatId)?.group) return;
-    if (message.status === 'read' || message.status === 'delivered') return;
+    const contact = this.store.getContact(chatId);
+    if (!message || message.dir !== 'out' || !contact) return false;
+    if (message.status === 'read' || message.status === 'delivered') return false;
+    if (message.attachment) {
+      this.store.setMessageStatus(chatId, id, 'sending');
+      this.emit({ type: 'messages', chatId });
+      void this.resendAttachment(contact, message);
+      return true;
+    }
+    if (contact.group) {
+      this.store.setMessageStatus(chatId, id, 'sending');
+      this.emit({ type: 'messages', chatId });
+      void this.transmitGroup(contact, message);
+      return true;
+    }
     this.store.setMessageStatus(chatId, id, 'sending');
     this.emit({ type: 'messages', chatId });
     void this.transmit(chatId, message);
+    return true;
+  }
+
+  private async resendAttachment(contact: Contact, message: Message): Promise<void> {
+    const identity = this.store.identity;
+    const attachment = message.attachment;
+    const pool = this.pool;
+    if (!identity || !attachment || !pool) return;
+    const fail = (): void => {
+      this.store.setMessageStatus(contact.pk, message.id, 'failed');
+      this.emit({ type: 'messages', chatId: contact.pk });
+    };
+    try {
+      const blob = await getBlob(attachment.id);
+      if (!blob || blob.size !== attachment.size) {
+        fail();
+        return;
+      }
+      if (contact.group) {
+        const group = contact.group;
+        const payload: GroupMessageWire = {
+          v: 1,
+          t: 'gmsg',
+          gid: group.id,
+          id: message.id,
+          text: message.text,
+          ts: message.ts,
+          reply: message.replyTo,
+          att: attachment,
+          sender: { pk: identity.pk, name: identity.name, color: identity.color },
+        };
+        const encrypted = await encryptGroupPayload(group.key, payload);
+        const result = await pool.publish(
+          buildGroupEvent(
+            identity,
+            group.id,
+            group.members.filter((pk) => pk !== identity.pk),
+            encrypted,
+          ),
+        );
+        if (result !== 'ok') {
+          fail();
+          return;
+        }
+        const bytes = new Uint8Array(await blob.arrayBuffer());
+        const recipients = group.members.filter((pk) => pk !== identity.pk);
+        let next = 0;
+        let failed = false;
+        const jobs = attachment.chunks * recipients.length;
+        const worker = async (): Promise<void> => {
+          while (next < jobs) {
+            const job = next++;
+            const index = Math.floor(job / Math.max(1, recipients.length));
+            const peer = recipients[job % Math.max(1, recipients.length)];
+            try {
+              const chunk = bytes.subarray(
+                index * MEDIA_CHUNK_SIZE,
+                (index + 1) * MEDIA_CHUNK_SIZE,
+              );
+              const event = buildChunkEvent(identity, peer, {
+                id: attachment.id,
+                i: index,
+                total: attachment.chunks,
+                mime: attachment.mime,
+                data: bytesToBase64(chunk),
+              });
+              if ((await pool.publish(event)) !== 'ok') failed = true;
+            } catch {
+              failed = true;
+            }
+          }
+        };
+        await Promise.all(Array.from({ length: Math.min(4, Math.max(1, jobs)) }, () => worker()));
+        this.store.setMessageStatus(contact.pk, message.id, failed ? 'failed' : 'sent');
+        this.emit({ type: 'messages', chatId: contact.pk });
+        return;
+      }
+      const wire: WireMessage = {
+        v: 1,
+        t: 'msg',
+        id: message.id,
+        text: message.text,
+        ts: message.ts,
+        reply: message.replyTo,
+        name: identity.name,
+        color: identity.color,
+        att: attachment,
+      };
+      if ((await pool.publish(buildMessageEvent(identity, contact.pk, wire))) !== 'ok') {
+        fail();
+        return;
+      }
+      const bytes = new Uint8Array(await blob.arrayBuffer());
+      let next = 0;
+      let failed = false;
+      const worker = async (): Promise<void> => {
+        while (next < attachment.chunks) {
+          const index = next++;
+          try {
+            const chunk = bytes.subarray(
+              index * MEDIA_CHUNK_SIZE,
+              (index + 1) * MEDIA_CHUNK_SIZE,
+            );
+            const event = buildChunkEvent(identity, contact.pk, {
+              id: attachment.id,
+              i: index,
+              total: attachment.chunks,
+              mime: attachment.mime,
+              data: bytesToBase64(chunk),
+            });
+            if ((await pool.publish(event)) !== 'ok') failed = true;
+          } catch {
+            failed = true;
+          }
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(3, attachment.chunks) }, () => worker()));
+      this.store.setMessageStatus(contact.pk, message.id, failed ? 'failed' : 'sent');
+      this.emit({ type: 'messages', chatId: contact.pk });
+    } catch {
+      fail();
+    }
   }
 
   retryFailed(): void {
     const now = Date.now();
     for (const contact of this.store.contacts.values()) {
-      if (contact.group) continue;
       for (const message of this.store.getMessages(contact.pk)) {
         if (message.dir !== 'out' || message.attachment) continue;
         const age = now - message.ts;
@@ -786,7 +1142,8 @@ export class Messenger {
           (message.status === 'sending' && age > 15_000);
         if (!shouldRetry) continue;
         this.store.setMessageStatus(contact.pk, message.id, 'sending');
-        void this.transmit(contact.pk, message);
+        if (contact.group) void this.transmitGroup(contact, message);
+        else void this.transmit(contact.pk, message);
         this.emit({ type: 'messages', chatId: contact.pk });
       }
     }
@@ -797,13 +1154,9 @@ export class Messenger {
     if (this.store.deleteMessages(chatId, ids)) this.emit({ type: 'messages', chatId });
     if (this.store.getContact(chatId)?.group) return;
     const identity = this.store.identity;
-    if (!identity || !this.pool) return;
-    try {
-      const event = buildDeleteEvent(identity, chatId, ids);
-      void this.pool.publish(event);
-    } catch {
-      /* ignore */
-    }
+    if (!identity) return;
+    const wire = { v: 1 as const, t: 'delete' as const, ids, ts: Date.now() };
+    void this.sendControl(chatId, wire);
   }
 
   clearChat(chatId: string): void {
@@ -822,6 +1175,15 @@ export class Messenger {
   removeContact(chatId: string): void {
     if (this.activeChat === chatId) this.activeChat = null;
     this.typingUntil.delete(chatId);
+    const contact = this.store.getContact(chatId);
+    if (contact?.group) {
+      const queued = this.pendingGroupKeyEvents.get(contact.group.id);
+      if (queued) {
+        clearTimeout(queued.timer);
+        this.pendingGroupKeyEvents.delete(contact.group.id);
+      }
+      this.pendingGroupEvents.delete(contact.group.id);
+    }
     this.store.removeContact(chatId);
     this.emit({ type: 'contacts' });
     this.emit({ type: 'messages', chatId });
@@ -854,8 +1216,10 @@ export class Messenger {
     }
     if (this.store.getContact(chatId)?.group) return;
     if (!incoming.length || !this.store.settings.readReceipts) return;
-    for (const message of incoming.slice(-100)) {
-      this.queueAck(chatId, message.id, 'read');
+    for (let index = 0; index < incoming.length; index += 400) {
+      for (const message of incoming.slice(index, index + 400)) {
+        this.queueAck(chatId, message.id, 'read');
+      }
     }
     this.scheduleAckFlush();
   }
@@ -958,6 +1322,7 @@ export class Messenger {
       this.scheduleSync();
       this.broadcastProfile();
       void this.publishUsername();
+      void this.flushControlOutbox();
     }
     this.lastConnected = connected;
     this.emit({ type: 'connection' });
@@ -1008,7 +1373,7 @@ export class Messenger {
       ) {
         return;
       }
-      this.routeCallSignal(event.pubkey, wire);
+      this.routeCallSignalSafe(event.pubkey, wire);
       return;
     }
 
@@ -1018,11 +1383,14 @@ export class Messenger {
       const gid = groupTag.toLowerCase();
       if (!this.store.getGroup(gid)) {
         // The invite may still be in flight; keep the ciphertext briefly so a
-        // fast first message is not lost.
-        const queue = this.pendingGroupEvents.get(gid) ?? [];
+        // fast first message is not lost. Cap the number of unknown gids so a
+        // sender cannot create an unbounded queue with random tags.
+        const existingQueue = this.pendingGroupEvents.get(gid);
+        if (!existingQueue && this.pendingGroupEvents.size >= 50) return;
+        const queue = existingQueue ?? [];
         if (queue.length < 30) queue.push(event);
         this.pendingGroupEvents.set(gid, queue);
-        window.setTimeout(() => this.pendingGroupEvents.delete(gid), 90_000);
+        setTimeout(() => this.pendingGroupEvents.delete(gid), 90_000);
         return;
       }
       void this.handleGroupEvent(event, gid);
@@ -1051,11 +1419,11 @@ export class Messenger {
       ) {
         return;
       }
-      this.routeCallSignal(peer, wire);
+      this.routeCallSignalSafe(peer, wire);
       return;
     }
     if (wire.t === 'chunk') {
-      void this.handleChunk(wire);
+      void this.handleChunk(wire, peer);
       return;
     }
     if (wire.t === 'msg') {
@@ -1066,6 +1434,20 @@ export class Messenger {
       if (wire.ids.length) {
         const changed = this.store.setMessageStatusMany(peer, wire.ids, wire.s);
         if (changed) this.emit({ type: 'messages', chatId: peer });
+        for (const id of wire.ids) {
+          if (this.store.hasMessage(peer, id)) continue;
+          let pending = this.pendingAcks.get(peer);
+          if (!pending) {
+            pending = new Map();
+            this.pendingAcks.set(peer, pending);
+          }
+          const previous = pending.get(id);
+          if (previous !== 'read') pending.set(id, wire.s);
+        }
+        if (this.pendingAcks.size > 200) {
+          const oldest = this.pendingAcks.keys().next().value;
+          if (typeof oldest === 'string') this.pendingAcks.delete(oldest);
+        }
       }
       return;
     }
@@ -1086,6 +1468,12 @@ export class Messenger {
   private applySelfCopy(wire: WireSelf): void {
     if (!this.store.settings.deviceSync) return;
     const peer = wire.chatId;
+    if (
+      this.store.isChatReplayBlocked(peer, wire.message.ts) ||
+      this.store.isMessageReplayBlocked(peer, wire.message.id)
+    ) {
+      return;
+    }
     let contact = this.store.getContact(peer);
     if (!contact) {
       contact = this.store.addContact(
@@ -1108,13 +1496,34 @@ export class Messenger {
       attachment: wire.message.att,
     };
     if (!this.store.addMessage(message)) return;
+    const pending = this.pendingAcks.get(peer);
+    const ack = pending?.get(wire.message.id);
+    if (ack) {
+      this.store.setMessageStatus(peer, wire.message.id, ack);
+      pending!.delete(wire.message.id);
+      if (!pending!.size) this.pendingAcks.delete(peer);
+    }
     this.emit({ type: 'messages', chatId: peer });
     this.emit({ type: 'contacts' });
   }
 
   private applySync(wire: WireSync): void {
     if (!this.store.settings.deviceSync) return;
+    if (
+      !Number.isFinite(wire.updatedAt) ||
+      wire.updatedAt < Date.UTC(2020, 0, 1) ||
+      wire.updatedAt > Date.now() + 5 * 60_000
+    ) {
+      return;
+    }
     if (wire.updatedAt <= this.syncUpdatedAt) return;
+    if (!wire.contacts.length && this.store.contacts.size > 0) {
+      // A fresh device that has not fetched the account yet must not erase the
+      // established state. Force a republish from this device instead.
+      this.syncHash = '';
+      this.scheduleSync();
+      return;
+    }
     let contactsChanged = false;
     for (const remote of wire.contacts.slice(0, 300)) {
       const existing = this.store.getContact(remote.pk);
@@ -1203,7 +1612,7 @@ export class Messenger {
       this.scheduleSync();
       return;
     }
-    const contacts = Array.from(this.store.contacts.values())
+    let contacts = Array.from(this.store.contacts.values())
       .filter((contact) => !contact.group)
       .slice(0, 300)
       .map((contact) => ({
@@ -1212,18 +1621,28 @@ export class Messenger {
         color: contact.color,
         addedAt: contact.addedAt,
       }));
+    // Never publish a brand-new device's empty state over an existing sync
+    // document. Wait until the account has at least one contact.
+    if (!contacts.length) return;
     const settings = this.syncedSettings();
-    const hash = JSON.stringify({ contacts, settings });
-    if (hash === this.syncHash) return;
-    const wire: WireSync = {
+    let wire: WireSync = {
       v: 1,
       t: 'sync',
       updatedAt: Date.now(),
       contacts,
       settings,
     };
+    let event = buildSyncEvent(identity, wire);
+    // Keep the encrypted replaceable event below the relay limit. A 300-contact
+    // list with long Unicode names can otherwise be silently undecryptable.
+    while (event.content.length > 130_000 && contacts.length > 1) {
+      contacts = contacts.slice(0, Math.max(1, Math.floor(contacts.length * 0.75)));
+      wire = { ...wire, contacts };
+      event = buildSyncEvent(identity, wire);
+    }
+    const hash = JSON.stringify({ contacts, settings });
+    if (hash === this.syncHash) return;
     try {
-      const event = buildSyncEvent(identity, wire);
       const result = await this.pool.publish(event);
       if (result !== 'ok') return;
       this.syncHash = hash;
@@ -1255,6 +1674,14 @@ export class Messenger {
   }
 
   private handleIncomingMessage(event: Event, peer: string, wire: WireMessage): void {
+    const eventTs = event.created_at * 1000;
+    if (
+      this.store.isChatReplayBlocked(peer, eventTs) ||
+      this.store.isMessageReplayBlocked(peer, wire.id)
+    ) {
+      return;
+    }
+    if (wire.att) this.expectAttachment(wire.att, peer);
     const existing = this.store.hasMessage(peer, wire.id);
     if (!existing) {
       let contact = this.store.getContact(peer);
@@ -1338,7 +1765,67 @@ export class Messenger {
       avatar: identity.avatar,
       about: identity.about,
       username: identity.username,
+      updatedAt: Date.now(),
     };
+  }
+
+  private async sendControl(peer: string, wire: Wire): Promise<void> {
+    const identity = this.store.identity;
+    if (!identity || !this.pool) {
+      this.queueControl(peer, wire);
+      return;
+    }
+    try {
+      const event = buildEvent(identity, peer, KIND_DM, wire);
+      const result = await this.pool.publish(event);
+      if (result !== 'ok') this.queueControl(peer, wire);
+    } catch {
+      this.queueControl(peer, wire);
+    }
+  }
+
+  private queueControl(peer: string, wire: Wire): void {
+    if (this.controlOutbox.some((item) => item.peer === peer && JSON.stringify(item.wire) === JSON.stringify(wire))) {
+      return;
+    }
+    this.controlOutbox.push({ peer, wire });
+    if (this.controlOutbox.length > 100) this.controlOutbox.shift();
+    saveJSON('control.outbox', this.controlOutbox);
+    if (!this.controlRetryTimer && !this.disposed) {
+      this.controlRetryTimer = setTimeout(() => {
+        this.controlRetryTimer = null;
+        void this.flushControlOutbox();
+      }, 6000);
+    }
+  }
+
+  async flushControlOutbox(): Promise<void> {
+    if (this.controlFlushing || this.disposed) return;
+    const identity = this.store.identity;
+    if (!identity || !this.pool || this.pool.getOpenCount() === 0) return;
+    this.controlFlushing = true;
+    try {
+      const pending = [...this.controlOutbox];
+      this.controlOutbox = [];
+      for (const item of pending) {
+        try {
+          const event = buildEvent(identity, item.peer, KIND_DM, item.wire);
+          const result = await this.pool.publish(event);
+          if (result !== 'ok') this.controlOutbox.push(item);
+        } catch {
+          this.controlOutbox.push(item);
+        }
+      }
+      saveJSON('control.outbox', this.controlOutbox);
+    } finally {
+      this.controlFlushing = false;
+      if (this.controlOutbox.length && !this.controlRetryTimer && !this.disposed) {
+        this.controlRetryTimer = setTimeout(() => {
+          this.controlRetryTimer = null;
+          void this.flushControlOutbox();
+        }, 6000);
+      }
+    }
   }
 
   private sendProfile(peer: string): void {
@@ -1368,22 +1855,36 @@ export class Messenger {
     return new Promise((resolve) => {
       let settled = false;
       let pool: RelayPool | null = null;
+      let settleTimer: ReturnType<typeof setTimeout> | null = null;
+      let best: { lookup: UsernameLookup; createdAt: number } | null = null;
       const finish = (result: UsernameLookup | null): void => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        if (settleTimer) clearTimeout(settleTimer);
         pool?.stop();
         resolve(result);
       };
-      const timer = setTimeout(() => finish(null), 4200);
+      const timer = setTimeout(() => finish(best?.lookup ?? null), 4200);
       pool = new RelayPool({
         urls,
-        filters: [{ kinds: [KIND_USERNAME], '#d': [d], limit: 1 }],
+        filters: [{ kinds: [KIND_USERNAME], '#d': [d], limit: 50 }],
         onEvent: (event) => {
           if (event.kind !== KIND_USERNAME) return;
           if (!event.tags.some((tag) => tag[0] === 'd' && tag[1] === d)) return;
           const lookup = parseUsernameRecord(event.content, event.pubkey);
-          if (lookup) finish(lookup);
+          if (!lookup || lookup.record.username !== normalized) return;
+          if (
+            !best ||
+            event.created_at < best.createdAt ||
+            (event.created_at === best.createdAt &&
+              event.pubkey.toLowerCase() < best.lookup.pk)
+          ) {
+            best = { lookup, createdAt: event.created_at };
+          }
+          if (!settleTimer) {
+            settleTimer = setTimeout(() => finish(best?.lookup ?? null), 900);
+          }
         },
       });
       pool.start();
@@ -1442,6 +1943,8 @@ export class Messenger {
   private applyProfile(peer: string, wire: WireProfile): void {
     const contact = this.store.getContact(peer);
     if (!contact || contact.group) return;
+    const updatedAt = wire.updatedAt ?? 0;
+    if (contact.profileUpdatedAt && updatedAt <= contact.profileUpdatedAt) return;
     const changed = this.store.updateContactProfile(peer, {
       name: wire.name,
       color: wire.color,
@@ -1449,6 +1952,8 @@ export class Messenger {
       about: wire.about,
       username: wire.username,
     });
+    contact.profileUpdatedAt = Math.max(contact.profileUpdatedAt ?? 0, updatedAt);
+    this.store.saveContacts();
     if (changed) {
       this.emit({ type: 'contacts' });
       this.emit({ type: 'presence', chatId: peer });
@@ -1493,14 +1998,26 @@ export class Messenger {
           : group.avatar,
       members,
       key: memberSetChanged ? createGroupKey() : group.key,
+      previousKeys: memberSetChanged ? [group.key] : group.previousKeys,
+      revision: (group.revision ?? 0) + 1,
+      updatedAt: Date.now(),
     };
     this.store.addGroup(next);
     this.emit({ type: 'contacts' });
+    const existingMembers = new Set(group.members);
     for (const member of members) {
       if (member === identity.pk) continue;
       try {
-        const wire: WireGroupUpdate = { v: 1, t: 'gupdate', group: next };
-        void this.pool?.publish(buildEvent(identity, member, KIND_DM, wire));
+        // New members must not receive the key that was used before they
+        // joined. Existing members may need the immediately previous key to
+        // decrypt messages that were already in flight during the rotation.
+        const sentGroup = memberSetChanged
+          ? existingMembers.has(member)
+            ? next
+            : { ...next, previousKeys: undefined }
+          : { ...next, previousKeys: undefined };
+        const wire: WireGroupUpdate = { v: 1, t: 'gupdate', group: sentGroup };
+        void this.sendControl(member, wire);
       } catch {
         /* best effort */
       }
@@ -1513,17 +2030,47 @@ export class Messenger {
     const group = wire.group;
     if (!identity || !group.members.includes(identity.pk)) return;
     if (group.createdBy !== event.pubkey) return;
+    if (this.store.isGroupInviteBlocked(group.id, event.created_at * 1000)) return;
     const existing = this.store.getGroup(group.id)?.group;
     if (existing?.createdBy && existing.createdBy !== group.createdBy) return;
-    this.store.addGroup(group);
+    if (existing) {
+      const previousRevision = existing.revision ?? 0;
+      const nextRevision = group.revision ?? 0;
+      if (nextRevision < previousRevision) return;
+      if (
+        nextRevision === previousRevision &&
+        existing.updatedAt &&
+        group.updatedAt &&
+        group.updatedAt <= existing.updatedAt
+      ) {
+        return;
+      }
+    }
+    const merged =
+      existing && group.key === existing.key && !group.previousKeys && existing.previousKeys
+        ? { ...group, previousKeys: existing.previousKeys }
+        : group;
+    this.store.addGroup(merged);
     this.emit({ type: 'contacts' });
+    const pending = this.pendingGroupEvents.get(merged.id);
+    if (pending?.length) {
+      this.pendingGroupEvents.delete(merged.id);
+      for (const event of pending) void this.handleGroupEvent(event, merged.id);
+    }
+    const keyPending = this.pendingGroupKeyEvents.get(merged.id);
+    if (keyPending?.events.length) {
+      clearTimeout(keyPending.timer);
+      this.pendingGroupKeyEvents.delete(merged.id);
+      for (const event of keyPending.events) void this.handleGroupEvent(event, merged.id);
+    }
   }
 
   private handleGroupInvite(wire: WireGroupInvite, event: Event): void {
     const identity = this.store.identity;
     const group = wire.group;
     if (!identity || !group.members.includes(identity.pk)) return;
-    if (group.createdBy && group.createdBy !== event.pubkey) return;
+    if (!group.createdBy || group.createdBy !== event.pubkey) return;
+    if (this.store.isGroupInviteBlocked(group.id, event.created_at * 1000)) return;
     if (this.store.getGroup(group.id)) return;
     this.store.addGroup(group);
     this.emit({ type: 'contacts' });
@@ -1539,10 +2086,29 @@ export class Messenger {
     const group = contact?.group;
     if (!contact || !group) return;
     if (!group.members.includes(event.pubkey)) return;
-    const payload = await decryptGroupPayload(group.key, event.content);
-    if (!payload) return;
+    if (this.store.isChatReplayBlocked(contact.pk, event.created_at * 1000)) return;
+    let payload: unknown = null;
+    for (const key of [group.key, ...(group.previousKeys ?? [])]) {
+      payload = await decryptGroupPayload(key, event.content);
+      if (payload) break;
+    }
+    if (!payload) {
+      const queued = this.pendingGroupKeyEvents.get(gid);
+      if (!queued) {
+        this.pendingGroupKeyEvents.set(gid, {
+          at: Date.now(),
+          timer: setTimeout(() => this.pendingGroupKeyEvents.delete(gid), 5 * 60_000),
+          events: [event],
+        });
+      } else if (queued.events.length < 30) {
+        queued.events.push(event);
+      }
+      return;
+    }
     const wire = parseGroupPayload(JSON.stringify(payload));
     if (!wire || wire.gid !== gid || wire.sender.pk !== event.pubkey) return;
+    if (this.store.isMessageReplayBlocked(contact.pk, wire.id)) return;
+    if (wire.att) this.expectAttachment(wire.att, wire.sender.pk);
     if (this.store.hasMessage(contact.pk, wire.id)) return;
     const ts = this.normalizeTimestamp(event, wire.ts);
     const message: Message = {
@@ -1604,26 +2170,59 @@ export class Messenger {
   }
 
   private flushAcks(): void {
+    if (this.disposed) return;
     if (!this.pool || !this.store.identity) {
       this.ackQueue.clear();
       return;
     }
-    const identity = this.store.identity;
-    for (const [chatId, map] of this.ackQueue) {
-      const delivered: string[] = [];
-      const read: string[] = [];
-      for (const [id, state] of map) {
-        if (state === 'read') read.push(id);
-        else delivered.push(id);
-      }
-      try {
-        if (delivered.length) void this.pool.publish(buildAckEvent(identity, chatId, 'delivered', delivered));
-        if (read.length) void this.pool.publish(buildAckEvent(identity, chatId, 'read', read));
-      } catch {
-        /* ignore */
-      }
+    if (this.pool.getOpenCount() === 0) {
+      this.ackTimer = setTimeout(() => {
+        this.ackTimer = null;
+        this.flushAcks();
+      }, 3000);
+      return;
     }
+    const identity = this.store.identity;
+    const batches = Array.from(this.ackQueue.entries());
     this.ackQueue.clear();
+    void (async () => {
+      let failed = false;
+      for (const [chatId, map] of batches) {
+        const delivered: string[] = [];
+        const read: string[] = [];
+        for (const [id, state] of map) {
+          if (state === 'read') read.push(id);
+          else delivered.push(id);
+        }
+        try {
+          for (let index = 0; index < delivered.length; index += 400) {
+            const chunk = delivered.slice(index, index + 400);
+            const result = await this.pool?.publish(
+              buildAckEvent(identity, chatId, 'delivered', chunk),
+            );
+            if (result !== 'ok') {
+              failed = true;
+              for (const id of chunk) this.queueAck(chatId, id, 'delivered');
+            }
+          }
+          for (let index = 0; index < read.length; index += 400) {
+            const chunk = read.slice(index, index + 400);
+            const result = await this.pool?.publish(
+              buildAckEvent(identity, chatId, 'read', chunk),
+            );
+            if (result !== 'ok') {
+              failed = true;
+              for (const id of chunk) this.queueAck(chatId, id, 'read');
+            }
+          }
+        } catch {
+          failed = true;
+          for (const id of delivered) this.queueAck(chatId, id, 'delivered');
+          for (const id of read) this.queueAck(chatId, id, 'read');
+        }
+      }
+      if (failed) this.scheduleAckFlush();
+    })();
   }
 
   private emit(update: AppUpdate): void {
