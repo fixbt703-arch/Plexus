@@ -38,6 +38,8 @@ export interface AttachmentMeta {
   duration?: number;
   /** Large files live on a public Blossom server, encrypted per part. */
   remote?: RemoteFile;
+  /** Files above the public Blossom limit go directly between online peers. */
+  transport?: 'relay' | 'blossom' | 'p2p';
 }
 
 export interface Message {

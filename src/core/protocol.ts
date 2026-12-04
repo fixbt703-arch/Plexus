@@ -24,6 +24,8 @@ export const MAX_MESSAGE_LENGTH = 4096;
 export const MEDIA_CHUNK_SIZE = 30_000;
 /** Relay chunks stay small; files above this use encrypted Blossom storage. */
 export const RELAY_ATTACHMENT_BYTES = 8 * 1024 * 1024;
+/** Files at or above this size go directly over WebRTC instead of Blossom. */
+export const DIRECT_TRANSFER_BYTES = 100 * 1024 * 1024;
 export const MAX_ATTACHMENT_BYTES = 1024 * 1024 * 1024;
 export const MAX_ATTACHMENT_CHUNKS = 400;
 export const REMOTE_PART_BYTES = 4 * 1024 * 1024;
@@ -151,6 +153,20 @@ export interface WireProfile {
   updatedAt?: number;
 }
 
+export interface WireTransfer {
+  v: 1;
+  t: 'xfer';
+  action: 'invite' | 'accept' | 'decline' | 'offer' | 'answer' | 'ice' | 'cancel' | 'complete';
+  transferId: string;
+  attachmentId: string;
+  sdp?: string;
+  candidate?: CallCandidate;
+  size?: number;
+  name?: string;
+  mime?: string;
+  kind?: 'image' | 'video' | 'voice' | 'file';
+}
+
 export interface WireCall {
   v: 1;
   t: 'call';
@@ -197,6 +213,7 @@ export type Wire =
   | WireGroupInvite
   | WireGroupUpdate
   | WireCall
+  | WireTransfer
   | WireProfile;
 
 const ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
@@ -279,6 +296,10 @@ function parseAttachment(value: unknown): AttachmentMeta | null {
       parts,
     };
   }
+  const transport =
+    value.transport === 'p2p' || value.transport === 'blossom' || value.transport === 'relay'
+      ? value.transport
+      : undefined;
   return {
     id: value.id,
     kind,
@@ -291,6 +312,7 @@ function parseAttachment(value: unknown): AttachmentMeta | null {
     height: finite(value.height),
     duration: finite(value.duration),
     remote,
+    transport,
   };
 }
 
@@ -424,6 +446,68 @@ export function parseWire(raw: string): Wire | null {
           typeof data.updatedAt === 'number' && Number.isFinite(data.updatedAt)
             ? Math.round(data.updatedAt)
             : undefined,
+      };
+    }
+    case 'xfer': {
+      if (
+        typeof data.transferId !== 'string' ||
+        !/^[A-Za-z0-9_-]{8,64}$/.test(data.transferId) ||
+        typeof data.attachmentId !== 'string' ||
+        !/^[A-Za-z0-9_-]{1,64}$/.test(data.attachmentId) ||
+        ![
+          'invite',
+          'accept',
+          'decline',
+          'offer',
+          'answer',
+          'ice',
+          'cancel',
+          'complete',
+        ].includes(String(data.action))
+      ) {
+        return null;
+      }
+      const sdp =
+        typeof data.sdp === 'string' && data.sdp.length > 0 && data.sdp.length <= 40_000
+          ? data.sdp
+          : undefined;
+      if ((data.action === 'offer' || data.action === 'answer') && !sdp) return null;
+      let candidate: CallCandidate | undefined;
+      if (data.action === 'ice') {
+        if (!isObject(data.candidate) || typeof data.candidate.candidate !== 'string') return null;
+        if (data.candidate.candidate.length > 2000) return null;
+        candidate = {
+          candidate: data.candidate.candidate,
+          sdpMid: typeof data.candidate.sdpMid === 'string' ? data.candidate.sdpMid.slice(0, 100) : null,
+          sdpMLineIndex:
+            typeof data.candidate.sdpMLineIndex === 'number' ? data.candidate.sdpMLineIndex : null,
+          usernameFragment:
+            typeof data.candidate.usernameFragment === 'string'
+              ? data.candidate.usernameFragment.slice(0, 200)
+              : null,
+        };
+      }
+      const size =
+        typeof data.size === 'number' && Number.isFinite(data.size)
+          ? Math.round(data.size)
+          : undefined;
+      if (size !== undefined && (size <= 0 || size > MAX_ATTACHMENT_BYTES)) return null;
+      const kind =
+        data.kind === 'image' || data.kind === 'video' || data.kind === 'voice' || data.kind === 'file'
+          ? data.kind
+          : undefined;
+      return {
+        v: 1,
+        t: 'xfer',
+        action: data.action as WireTransfer['action'],
+        transferId: data.transferId,
+        attachmentId: data.attachmentId,
+        sdp,
+        candidate,
+        size,
+        name: safeTrim(data.name, 180) || undefined,
+        mime: safeTrim(data.mime, 100) || undefined,
+        kind,
       };
     }
     case 'call': {
@@ -617,6 +701,14 @@ export function buildEvent(identity: Identity, peer: string, kind: number, wire:
 }
 
 export function buildMessageEvent(identity: Identity, peer: string, wire: WireMessage): VerifiedEvent {
+  return buildEvent(identity, peer, KIND_DM, wire);
+}
+
+export function buildTransferEvent(
+  identity: Identity,
+  peer: string,
+  wire: WireTransfer,
+): VerifiedEvent {
   return buildEvent(identity, peer, KIND_DM, wire);
 }
 

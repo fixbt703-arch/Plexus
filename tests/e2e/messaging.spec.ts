@@ -170,6 +170,14 @@ test('Plexus web build: messaging, replies, deletion, persistence, theme and mob
 
 test('Telegram-style markdown is rendered safely in messages', async ({ browser }) => {
   const { contextA, contextB, pageA, pageB } = await openPair(browser);
+  const composer = pageB.locator('[data-testid="composer-input"]');
+  await composer.fill('формат');
+  await composer.selectText();
+  await composer.dispatchEvent('contextmenu', { clientX: 320, clientY: 620 });
+  await expect(pageB.locator('.popover__item').filter({ hasText: 'Жирный' })).toBeVisible();
+  await pageB.locator('.popover__item').filter({ hasText: 'Жирный' }).click();
+  await expect(composer).toHaveValue('**формат**');
+
   await pageB.fill(
     '[data-testid="composer-input"]',
     '**жирный** _курсив_ __подчёркнутый__ ~~зачёркнутый~~ ||секрет|| `код` [ссылка](https://example.com)',

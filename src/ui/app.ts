@@ -14,11 +14,16 @@ import type {
 import { Messenger } from '../core/messenger';
 import type { CallSnapshot } from '../core/calls';
 import type { GroupCallSnapshot } from '../core/groupCall';
+import type { TransferSnapshot } from '../core/transfer';
 import { ACCENT_PALETTES, Store } from '../core/store';
 import { decodeNsec, publicKeyFromSecret, wipeConversationKeys } from '../core/crypto';
 import { clearMediaStore } from '../core/media';
 import { downloadRemoteFile } from '../core/blossom';
-import { MAX_ATTACHMENT_BYTES, RELAY_ATTACHMENT_BYTES } from '../core/protocol';
+import {
+  DIRECT_TRANSFER_BYTES,
+  MAX_ATTACHMENT_BYTES,
+  RELAY_ATTACHMENT_BYTES,
+} from '../core/protocol';
 import {
   disableProtection,
   enableProtection,
@@ -187,6 +192,7 @@ export class App {
   private recordingStarting = false;
   private attachmentPrepareToken = 0;
   private mediaPlayback = new Map<string, { time: number; playing: boolean }>();
+  private transferToasts = new Map<string, ReturnType<typeof progressToast>>();
   private stickToBottom = false;
   private recordingCancelled = false;
   private updateStatus: UpdateStatus | null = null;
@@ -411,6 +417,7 @@ export class App {
       onIncoming: (notice) => this.handleIncoming(notice),
       onCall: (snapshot) => this.handleCallUpdate(snapshot),
       onGroupCall: (snapshot) => this.handleGroupCallUpdate(snapshot),
+      onTransfer: (snapshot) => this.handleTransferUpdate(snapshot),
     });
     this.messenger.start();
     this.updateNetwork();
@@ -916,6 +923,7 @@ export class App {
       if (this.activeChat) this.messenger?.sendTyping(this.activeChat);
     });
     textarea.addEventListener('keydown', (event) => this.handleComposerKey(event));
+    textarea.addEventListener('contextmenu', (event) => this.handleComposerContextMenu(event));
     textarea.addEventListener('blur', () => this.saveDraftNow());
 
     const attachInput = h('input', {
@@ -1272,7 +1280,7 @@ export class App {
 
     if (message.attachment) {
       bubble.classList.add('msg__bubble--attachment');
-      bubble.append(this.attachmentNode(message.attachment));
+      bubble.append(this.attachmentNode(message.attachment, outgoing));
     }
     if (message.text) {
       const text = h('div', { class: 'msg__text' });
@@ -1339,7 +1347,7 @@ export class App {
     return row;
   }
 
-  private attachmentNode(attachment: AttachmentMeta): HTMLElement {
+  private attachmentNode(attachment: AttachmentMeta, outgoing = false): HTMLElement {
     const box = h('div', {
       class: `attachment attachment--${attachment.kind}`,
       dataset: { attachmentId: attachment.id },
@@ -1363,6 +1371,8 @@ export class App {
         if (!url) {
           if (attachment.remote) {
             box.replaceChildren(this.remoteAttachmentCard(attachment, 'Скачать фото', attachment.thumb));
+          } else if (attachment.transport === 'p2p') {
+            box.replaceChildren(this.p2pAttachmentCard(attachment, outgoing, 'Принять фото'));
           }
           return;
         }
@@ -1394,6 +1404,10 @@ export class App {
             holder.replaceWith(
               this.remoteAttachmentCard(attachment, 'Скачать видео', attachment.thumb),
             );
+          } else if (attachment.transport === 'p2p') {
+            holder.replaceWith(
+              this.p2pAttachmentCard(attachment, outgoing, 'Принять видео'),
+            );
           }
           return;
         }
@@ -1423,6 +1437,10 @@ export class App {
         if (!url) {
           if (attachment.remote) {
             box.replaceChildren(this.remoteAttachmentCard(attachment, 'Скачать голосовое'));
+          } else if (attachment.transport === 'p2p') {
+            box.replaceChildren(
+              this.p2pAttachmentCard(attachment, outgoing, 'Принять голосовое'),
+            );
           }
           return;
         }
@@ -1481,6 +1499,13 @@ export class App {
         download,
       ),
     );
+    if (attachment.transport === 'p2p') {
+      void getObjectUrl(attachment.id).then((url) => {
+        if (!url) {
+          box.replaceChildren(this.p2pAttachmentCard(attachment, outgoing, 'Принять файл'));
+        }
+      });
+    }
     return box;
   }
 
@@ -1558,6 +1583,108 @@ export class App {
       );
       return null;
     }
+  }
+
+  private handleTransferUpdate(snapshot: TransferSnapshot): void {
+    const key = snapshot.transferId;
+    let progress = this.transferToasts.get(key);
+    if (snapshot.phase === 'transferring' || snapshot.phase === 'connecting') {
+      if (!progress) {
+        progress = progressToast(
+          snapshot.direction === 'in' ? 'Получение файла…' : 'Передача файла…',
+        );
+        this.transferToasts.set(key, progress);
+      }
+      const percent = Math.round((snapshot.sent / Math.max(1, snapshot.total)) * 100);
+      progress.update(
+        `${snapshot.direction === 'in' ? 'Получение' : 'Передача'} файла: ${percent}%`,
+      );
+    } else if (snapshot.phase === 'done') {
+      progress?.close('Файл передан');
+      this.transferToasts.delete(key);
+      if (snapshot.direction === 'in' && this.activeChat === snapshot.peer) {
+        window.dispatchEvent(
+          new CustomEvent('plexus-media-ready', {
+            detail: { id: snapshot.attachmentId },
+          }),
+        );
+      }
+    } else if (snapshot.phase === 'failed' || snapshot.phase === 'cancelled') {
+      progress?.close();
+      this.transferToasts.delete(key);
+      if (snapshot.phase === 'failed') {
+        toastError(
+          snapshot.direction === 'in'
+            ? 'Передача файла прервана.'
+            : 'Не удалось передать файл. Получатель должен быть онлайн.',
+        );
+      }
+    }
+  }
+
+  private async acceptP2P(attachment: AttachmentMeta, button?: HTMLButtonElement): Promise<void> {
+    if (!this.activeChat || !this.messenger) return;
+    if (button) button.disabled = true;
+    const accepted = await this.messenger.acceptTransfer(this.activeChat, attachment.id);
+    if (!accepted) {
+      if (button) button.disabled = false;
+      toast('Ожидаем приглашение на передачу…', { iconName: 'clock' });
+    }
+  }
+
+  private p2pAttachmentCard(
+    attachment: AttachmentMeta,
+    outgoing: boolean,
+    label: string,
+  ): HTMLElement {
+    const transfer = this.activeChat
+      ? this.messenger?.getTransfer(this.activeChat, attachment.id)
+      : null;
+    const note = h('span', {
+      class: 'attachment__remote-note',
+      text:
+        transfer?.phase === 'transferring'
+          ? `${Math.round((transfer.sent / Math.max(1, transfer.total)) * 100)}%`
+          : outgoing
+            ? 'Ожидает получателя'
+            : 'Прямая передача · получатель онлайн',
+    });
+    const button = outgoing
+      ? null
+      : h(
+          'button',
+          {
+            class: 'btn btn--secondary btn--sm attachment__remote-btn',
+            type: 'button',
+            onclick: () => void this.acceptP2P(attachment, button ?? undefined),
+          },
+          label,
+        );
+    return h(
+      'div',
+      { class: 'attachment__remote' },
+      h('span', {
+        class: 'attachment__big-icon',
+        html: icon(
+          attachment.kind === 'video'
+            ? 'video'
+            : attachment.kind === 'voice'
+              ? 'mic'
+              : attachment.kind === 'image'
+                ? 'image'
+                : 'file',
+          28,
+        ),
+      }),
+      h(
+        'div',
+        { class: 'attachment__remote-text' },
+        h('span', { class: 'attachment__remote-name', text: attachment.name }),
+        h('span', { class: 'attachment__remote-size', text: formatBytes(attachment.size) }),
+        note,
+      ),
+      button,
+    );
   }
 
   private restoreMediaElement(media: HTMLMediaElement, id: string): void {
@@ -1735,12 +1862,83 @@ export class App {
   // ---------------------------------------------------------------- composer
 
   private handleComposerKey(event: KeyboardEvent): void {
+    if ((event.ctrlKey || event.metaKey) && !event.altKey) {
+      const key = event.key.toLowerCase();
+      if (key === 'b' || key === 'i' || key === 'u') {
+        event.preventDefault();
+        this.formatSelection(key === 'b' ? '**' : key === 'i' ? '_' : '__');
+        return;
+      }
+    }
     if (event.key !== 'Enter') return;
     if (event.isComposing) return;
     if (event.shiftKey || event.ctrlKey || event.metaKey) return;
     if (this.coarsePointer) return;
     event.preventDefault();
     this.sendCurrent();
+  }
+
+  private handleComposerContextMenu(event: MouseEvent): void {
+    const textarea = this.textarea;
+    if (!textarea) return;
+    const start = textarea.selectionStart ?? 0;
+    const end = textarea.selectionEnd ?? 0;
+    if (start === end) return;
+    event.preventDefault();
+    this.openMenu(
+      [
+        { label: 'Жирный', iconName: 'bold', onClick: () => this.formatSelection('**') },
+        { label: 'Курсив', iconName: 'italic', onClick: () => this.formatSelection('_') },
+        { label: 'Подчёркнутый', iconName: 'underline', onClick: () => this.formatSelection('__') },
+        { label: 'Зачёркнутый', iconName: 'strike', onClick: () => this.formatSelection('~~') },
+        { label: 'Код', iconName: 'code', onClick: () => this.formatSelection('`') },
+        { label: 'Спойлер', iconName: 'spoiler', onClick: () => this.formatSelection('||') },
+      ],
+      event.clientX,
+      event.clientY,
+    );
+  }
+
+  private formatSelection(marker: string): void {
+    const textarea = this.textarea;
+    if (!textarea) return;
+    const start = textarea.selectionStart ?? 0;
+    const end = textarea.selectionEnd ?? 0;
+    const value = textarea.value;
+    const selected = value.slice(start, end);
+    const closing = marker === '```' ? '\n```' : marker;
+    let next = value;
+    let selectionStart = start;
+    let selectionEnd = end;
+
+    if (selected.startsWith(marker) && selected.endsWith(closing) && selected.length >= marker.length + closing.length) {
+      const inner = selected.slice(marker.length, selected.length - closing.length);
+      next = value.slice(0, start) + inner + value.slice(end);
+      selectionEnd = start + inner.length;
+    } else if (
+      value.slice(Math.max(0, start - marker.length), start) === marker &&
+      value.slice(end, end + closing.length) === closing
+    ) {
+      next =
+        value.slice(0, start - marker.length) +
+        selected +
+        value.slice(end + closing.length);
+      selectionStart = start - marker.length;
+      selectionEnd = selectionStart + selected.length;
+    } else {
+      const useFence = marker === '`' && selected.includes('\n');
+      const open = useFence ? '```\n' : marker;
+      const close = useFence ? '\n```' : marker;
+      next = value.slice(0, start) + open + selected + close + value.slice(end);
+      selectionStart = start + open.length;
+      selectionEnd = selectionStart + selected.length;
+    }
+
+    textarea.value = next;
+    textarea.setSelectionRange(selectionStart, selectionEnd);
+    textarea.focus({ preventScroll: true });
+    textarea.dispatchEvent(new Event('input', { bubbles: true }));
+    this.autosize();
   }
 
   private async prepareAttachment(file: File, token: number): Promise<void> {
@@ -1922,8 +2120,15 @@ export class App {
     this.autosize();
     if (this.store.settings.sound) playSound('send');
     this.stickToBottom = true;
-    const large = pending.file.size > RELAY_ATTACHMENT_BYTES;
-    const progress = large ? progressToast('Загрузка файла на Blossom…') : null;
+    const direct = pending.file.size >= DIRECT_TRANSFER_BYTES;
+    const blossom = pending.file.size > RELAY_ATTACHMENT_BYTES && !direct;
+    if (direct) {
+      toast('Файл будет передан напрямую. Получатель должен быть онлайн и принять передачу.', {
+        iconName: 'upload',
+        duration: 6000,
+      });
+    }
+    const progress = blossom ? progressToast('Загрузка файла на Blossom…') : null;
     try {
       const message = await messenger.sendAttachment(chatId, pending.file, pending.kind, {
         name: pending.kind === 'voice' ? 'Голосовое сообщение' : pending.file.name,
@@ -2111,7 +2316,7 @@ export class App {
         // would restart every video/audio element and cause visible flicker.
         const media = node.querySelector('video, audio') as HTMLMediaElement | null;
         if (media && !media.paused && !media.ended) return;
-        node.replaceWith(this.attachmentNode(message.attachment));
+        node.replaceWith(this.attachmentNode(message.attachment, message.dir === 'out'));
         return;
       }
     }
@@ -3500,13 +3705,22 @@ export class App {
       menu.append(button);
     }
     document.body.append(menu);
-    const rect = menu.getBoundingClientRect();
-    const left = Math.max(8, Math.min(x, window.innerWidth - rect.width - 8));
-    const top = Math.max(8, Math.min(y, window.innerHeight - rect.height - 8));
-    menu.style.left = `${left}px`;
-    menu.style.top = `${top}px`;
+    // Make the element measurable/visible before clamping it. The menu may
+    // otherwise be laid out at the document's default static position.
+    menu.classList.add('is-open');
+    const anchorX = Number.isFinite(x) ? x : window.innerWidth / 2;
+    const anchorY = Number.isFinite(y) ? y : window.innerHeight / 2;
+    const position = (): void => {
+      if (!menu.isConnected) return;
+      const rect = menu.getBoundingClientRect();
+      const left = Math.max(8, Math.min(anchorX, window.innerWidth - rect.width - 8));
+      const top = Math.max(8, Math.min(anchorY, window.innerHeight - rect.height - 8));
+      menu.style.left = `${left}px`;
+      menu.style.top = `${top}px`;
+    };
+    position();
+    requestAnimationFrame(position);
     this.popover = menu;
-    requestAnimationFrame(() => menu.classList.add('is-open'));
     window.setTimeout(() => document.addEventListener('pointerdown', this.handlePopoverOutside, true), 0);
     document.addEventListener('keydown', this.handlePopoverKey, true);
     return menu;

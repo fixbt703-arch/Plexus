@@ -25,6 +25,7 @@ import {
   MAX_MESSAGE_LENGTH,
   MEDIA_CHUNK_SIZE,
   RELAY_ATTACHMENT_BYTES,
+  DIRECT_TRANSFER_BYTES,
   SYNC_D_TAG,
   buildAckEvent,
   buildChunkEvent,
@@ -52,7 +53,9 @@ import {
   type WireProfile,
   type WireSelf,
   type WireSync,
+  type WireTransfer,
   type UsernameLookup,
+  buildTransferEvent,
 } from './protocol';
 import { RelayPool, type NostrFilter } from './relay';
 import { ACCENT_PALETTES, Store } from './store';
@@ -70,6 +73,7 @@ import {
 import { uploadLargeFile } from './blossom';
 import { CallManager, type CallSnapshot } from './calls';
 import { GroupCallManager, type GroupCallSnapshot } from './groupCall';
+import { FileTransferManager, type TransferSnapshot } from './transfer';
 import { loadJSON, saveJSON, shortKey, throttle, uid } from './utils';
 
 const PRESENCE_INTERVAL = 25_000;
@@ -86,6 +90,7 @@ interface MessengerOptions {
   onIncoming?: (notice: IncomingNotice) => void;
   onCall?: (snapshot: CallSnapshot | null) => void;
   onGroupCall?: (snapshot: GroupCallSnapshot | null) => void;
+  onTransfer?: (snapshot: TransferSnapshot) => void;
 }
 
 export class Messenger {
@@ -94,6 +99,7 @@ export class Messenger {
   private pool: RelayPool | null = null;
   private calls: CallManager | null = null;
   private groupCalls: GroupCallManager | null = null;
+  private transfers: FileTransferManager | null = null;
   private activeChat: string | null = null;
   private visible = true;
   private presenceTimer: ReturnType<typeof setInterval> | null = null;
@@ -200,6 +206,21 @@ export class Messenger {
       onEnded: (callId) => this.recordEndedCall(callId),
     });
     this.groupCalls.setIdentity(identity);
+    this.transfers = new FileTransferManager({
+      send: (peer, wire) => this.sendTransferWire(peer, wire),
+      iceServers: () => this.iceServers(),
+      onUpdate: (snapshot) => this.handleTransferUpdate(snapshot),
+      onComplete: (peer, transferId, attachmentId, direction, file) => {
+        this.handleTransferComplete(peer, transferId, attachmentId, direction, file);
+      },
+      onError: (peer, _transferId, attachmentId) => {
+        const message = this.findMessageByAttachment(peer, attachmentId);
+        if (message?.message.dir === 'out') {
+          this.store.setMessageStatus(peer, message.message.id, 'failed');
+          this.emit({ type: 'messages', chatId: peer });
+        }
+      },
+    });
     this.startPresenceLoop();
     this.startSyncLoop();
     if (typeof document !== 'undefined') {
@@ -244,6 +265,8 @@ export class Messenger {
     this.calls = null;
     this.groupCalls?.dispose();
     this.groupCalls = null;
+    this.transfers?.dispose();
+    this.transfers = null;
     this.pool?.stop();
     this.pool = null;
   }
@@ -648,6 +671,9 @@ export class Messenger {
       return this.sendGroupAttachment(contact, file, kind, options);
     }
     if (!file.size || file.size > MAX_ATTACHMENT_BYTES) return null;
+    if (file.size >= DIRECT_TRANSFER_BYTES) {
+      return this.sendDirectAttachment(chatId, file, kind, options);
+    }
     if (file.size > RELAY_ATTACHMENT_BYTES) {
       return this.sendRemoteAttachment(chatId, contact, file, kind, options);
     }
@@ -740,6 +766,145 @@ export class Messenger {
     this.store.setMessageStatus(chatId, message.id, chunkFailed ? 'failed' : 'sent');
     this.emit({ type: 'messages', chatId });
     return message;
+  }
+
+  private async sendDirectAttachment(
+    chatId: string,
+    file: Blob,
+    kind: AttachmentMeta['kind'],
+    options: {
+      name?: string;
+      thumb?: string;
+      width?: number;
+      height?: number;
+      duration?: number;
+      caption?: string;
+      onProgress?: (done: number, total: number) => void;
+    },
+  ): Promise<Message | null> {
+    const identity = this.store.identity;
+    const pool = this.pool;
+    const transfers = this.transfers;
+    if (!identity || !pool || !transfers) return null;
+    const name = (options.name || (file instanceof File ? file.name : '') || 'Файл').slice(0, 180);
+    const mime = file.type || 'application/octet-stream';
+    const transferFile = file instanceof File ? file : new File([file], name, { type: mime });
+    const attachment: AttachmentMeta = {
+      id: uid(),
+      kind,
+      name,
+      size: file.size,
+      mime,
+      chunks: 1,
+      thumb: options.thumb,
+      width: options.width,
+      height: options.height,
+      duration: options.duration,
+      transport: 'p2p',
+    };
+    await storeLargeFile(attachment.id, transferFile);
+    const caption = (options.caption ?? '').replace(/\r\n/g, '\n').trim().slice(0, MAX_MESSAGE_LENGTH);
+    const message: Message = {
+      id: uid(),
+      chatId,
+      dir: 'out',
+      text: caption,
+      ts: Date.now(),
+      status: 'sending',
+      attachment,
+    };
+    this.store.addMessage(message);
+    this.emit({ type: 'messages', chatId });
+    let sent = false;
+    try {
+      sent =
+        (await pool.publish(
+          buildMessageEvent(identity, chatId, {
+            v: 1,
+            t: 'msg',
+            id: message.id,
+            text: caption,
+            ts: message.ts,
+            name: identity.name,
+            color: identity.color,
+            att: attachment,
+          }),
+        )) === 'ok';
+    } catch {
+      sent = false;
+    }
+    if (!sent) {
+      this.store.setMessageStatus(chatId, message.id, 'failed');
+      this.emit({ type: 'messages', chatId });
+      return message;
+    }
+    transfers.offer(chatId, attachment, transferFile);
+    this.emit({ type: 'messages', chatId });
+    return message;
+  }
+
+  acceptTransfer(chatId: string, attachmentId: string): Promise<boolean> {
+    return this.transfers?.accept(chatId, attachmentId) ?? Promise.resolve(false);
+  }
+
+  declineTransfer(chatId: string, attachmentId: string): void {
+    this.transfers?.decline(chatId, attachmentId);
+  }
+
+  getTransfer(chatId: string, attachmentId: string): TransferSnapshot | null {
+    return this.transfers?.snapshotFor(chatId, attachmentId) ?? null;
+  }
+
+  private sendTransferWire(peer: string, wire: WireTransfer): void {
+    const identity = this.store.identity;
+    if (!identity || !this.pool || this.disposed) return;
+    try {
+      const event = buildTransferEvent(identity, peer, wire);
+      void this.pool.publish(event);
+    } catch {
+      /* signaling is best effort; the transfer will time out */
+    }
+  }
+
+  private findMessageByAttachment(
+    peer: string,
+    attachmentId: string,
+  ): { message: Message } | null {
+    const message = this.store
+      .getMessages(peer)
+      .find((item) => item.attachment?.id === attachmentId);
+    return message ? { message } : null;
+  }
+
+  private handleTransferUpdate(snapshot: TransferSnapshot): void {
+    this.options.onTransfer?.(snapshot);
+    if (snapshot.direction !== 'out') return;
+    const found = this.findMessageByAttachment(snapshot.peer, snapshot.attachmentId);
+    if (!found) return;
+    if (snapshot.phase === 'done') {
+      if (found.message.status === 'sending' || found.message.status === 'failed') {
+        this.store.setMessageStatus(snapshot.peer, found.message.id, 'sent');
+      }
+      this.emit({ type: 'messages', chatId: snapshot.peer });
+    } else if (snapshot.phase === 'failed' || snapshot.phase === 'cancelled') {
+      this.store.setMessageStatus(snapshot.peer, found.message.id, 'failed');
+      this.emit({ type: 'messages', chatId: snapshot.peer });
+    }
+  }
+
+  private handleTransferComplete(
+    peer: string,
+    _transferId: string,
+    attachmentId: string,
+    direction: 'in' | 'out',
+    _file: File | null,
+  ): void {
+    const found = this.findMessageByAttachment(peer, attachmentId);
+    if (!found) return;
+    if (direction === 'out' && found.message.status !== 'read') {
+      this.store.setMessageStatus(peer, found.message.id, 'sent');
+    }
+    this.emit({ type: 'messages', chatId: peer });
   }
 
   private async sendRemoteAttachment(
@@ -1148,6 +1313,18 @@ export class Messenger {
     const attachment = message.attachment;
     const pool = this.pool;
     if (!identity || !attachment || !pool) return;
+    if (attachment.transport === 'p2p') {
+      const blob = await getBlob(attachment.id);
+      if (!(blob instanceof File) || !this.transfers) {
+        this.store.setMessageStatus(contact.pk, message.id, 'failed');
+        this.emit({ type: 'messages', chatId: contact.pk });
+        return;
+      }
+      this.store.setMessageStatus(contact.pk, message.id, 'sending');
+      this.emit({ type: 'messages', chatId: contact.pk });
+      this.transfers.offer(contact.pk, attachment, blob);
+      return;
+    }
     if (attachment.remote) {
       if (contact.group) void this.transmitGroup(contact, message);
       else void this.transmit(contact.pk, message);
@@ -1556,6 +1733,11 @@ export class Messenger {
         return;
       }
       this.routeCallSignalSafe(peer, wire);
+      return;
+    }
+    if (wire.t === 'xfer') {
+      if (!this.store.getContact(peer)) return;
+      void this.transfers?.handleSignal(peer, wire);
       return;
     }
     if (wire.t === 'chunk') {

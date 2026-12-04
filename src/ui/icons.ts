@@ -40,6 +40,12 @@ const PATHS: Record<string, string> = {
   chevrondown: '<path d="m6 9 6 6 6-6"/>',
   download: '<path d="M12 3v12M7 10l5 5 5-5M5 21h14"/>',
   upload: '<path d="M12 21V9M7 14l5-5 5 5M5 3h14"/>',
+  bold: '<path d="M7 4h6a4 4 0 0 1 0 8H7zM7 12h7a4 4 0 0 1 0 8H7z"/>',
+  italic: '<path d="M10 4h8M6 20h8M14 4 10 20"/>',
+  underline: '<path d="M7 4v7a5 5 0 0 0 10 0V4M5 21h14"/>',
+  strike: '<path d="M5 12h14M8 7a4 4 0 0 1 4-3c2 0 4 1 4 3M8 17a4 4 0 0 0 4 3c2 0 4-1 4-3"/>',
+  code: '<path d="m8 8-4 4 4 4M16 8l4 4-4 4"/>',
+  spoiler: '<path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12Z"/><circle cx="12" cy="12" r="2.5"/><path d="m4 4 16 16"/>',
   info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 7.8h.01"/>',
   arrowdown: '<path d="M12 4v16M6 14l6 6 6-6"/>',
   logout:
