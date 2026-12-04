@@ -1,4 +1,4 @@
-# Plexus 1.0.5
+# Plexus 1.0.6
 
 **Мессенджер без серверов Plexus. Автообновление через GitHub, групповые медиа и настройки групп.**
 
@@ -27,6 +27,13 @@ Plexus — Windows-приложение и веб-версия в одном HTM
 - Локальная 2FA: ключ шифруется паролем, вход подтверждается TOTP-кодом.
 - Резервный код восстановления и вход по ключу доступа.
 - Базовые функции: личные чаты, ответы, удаление у себя и у всех, статусы доставки и прочтения, присутствие, поиск, офлайн-очередь и сохранение истории.
+
+## Что нового в 1.0.6
+
+- В списке чатов превью последнего сообщения теперь показывает Markdown-форматирование: жирный, курсив, подчёркнутый, зачёркнутый и код.
+- Спойлер в чате и в превью выглядит как размытый текст, а не как пустой цветной блок. По клику в сообщении он раскрывается.
+- В меню профиля (левый верхний угол) показывается загруженная аватарка, а не только инициалы.
+- Убраны сырые `**`, `__`, `~~` и `||` из превью чатов.
 
 ## Что нового в 1.0.5
 
@@ -78,13 +85,13 @@ Plexus — Windows-приложение и веб-версия в одном HTM
 
 ## Быстрый старт
 
-1. [Скачайте последний релиз](https://github.com/fixbt703-arch/Plexus/releases/latest): `Plexus-1.0.5-portable.exe` (около 106 МБ, Windows 10/11 x64).
+1. [Скачайте последний релиз](https://github.com/fixbt703-arch/Plexus/releases/latest): `Plexus-1.0.6-portable.exe` (около 106 МБ, Windows 10/11 x64).
 2. Запустите двойным кликом — установка не нужна.
 3. Создайте профиль.
 4. Нажмите карандаш в левом верхнем углу, введите `@username` друга (или свой — чтобы вас нашли).
 5. Друг открывает Plexus → «Добавить друга» → вводит ваш `@username`.
 
-Есть и обычный установщик: [Plexus-Setup-1.0.5.exe](https://github.com/fixbt703-arch/Plexus/releases/latest).
+Есть и обычный установщик: [Plexus-Setup-1.0.6.exe](https://github.com/fixbt703-arch/Plexus/releases/latest).
 
 > **Windows SmartScreen.** Файл не подписан коммерческим сертификатом. При первом запуске нажмите «Подробнее» → «Выполнить в любом случае». Целостность проверяется по `release/SHA256SUMS.txt`.
 
@@ -152,8 +159,8 @@ npm run dev            # разработка в браузере
 npm run build          # dist/index.html
 npm run icon           # build/icon.png + build/icon.ico
 npm run electron       # запуск Electron из dist
-npm run dist:portable  # release/Plexus-1.0.5-portable.exe
-npm run dist:installer # release/Plexus-Setup-1.0.5.exe
+npm run dist:portable  # release/Plexus-1.0.6-portable.exe
+npm run dist:installer # release/Plexus-Setup-1.0.6.exe
 npm run dist:win       # portable + installer
 npm run release:web    # web/Plexus.html + SHA256SUMS.txt
 ```

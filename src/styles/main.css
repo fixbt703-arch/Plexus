@@ -583,10 +583,39 @@ a {
   color: var(--text-2);
   white-space: nowrap;
   overflow: hidden;
-  text-overflow: ellipsis;
   display: inline-flex;
   align-items: center;
   gap: 2px;
+}
+
+.chat-row__preview-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-row__preview-text strong {
+  font-weight: 750;
+}
+
+.chat-row__preview-text em {
+  font-style: italic;
+}
+
+.chat-row__preview-text code {
+  font-family: var(--mono);
+  font-size: 0.9em;
+  padding: 0 3px;
+  border-radius: 4px;
+  background: color-mix(in srgb, currentColor 10%, transparent);
+}
+
+.chat-row__preview .msg__spoiler.is-preview {
+  filter: blur(3px);
+  opacity: 0.72;
+  cursor: inherit;
 }
 
 .chat-row__prefix {
@@ -6213,28 +6242,34 @@ html.is-desktop .auth__card {
 
 .msg__spoiler {
   border-radius: 4px;
-  background: color-mix(in srgb, currentColor 78%, transparent);
-  color: transparent;
+  background: color-mix(in srgb, currentColor 16%, transparent);
+  color: inherit;
+  filter: blur(4.5px);
+  opacity: 0.82;
   cursor: pointer;
   user-select: none;
   transition:
     background-color 0.16s var(--ease),
-    color 0.16s var(--ease);
+    filter 0.16s var(--ease),
+    opacity 0.16s var(--ease);
 }
 
 .msg__spoiler * {
-  color: transparent;
+  color: inherit;
 }
 
 .msg__spoiler.is-revealed {
   background: transparent;
-  color: inherit;
+  filter: none;
+  opacity: 1;
   cursor: inherit;
   user-select: text;
 }
 
-.msg__spoiler.is-revealed * {
-  color: inherit;
+.msg__spoiler.is-preview {
+  filter: blur(3px);
+  opacity: 0.72;
+  cursor: inherit;
 }
 
 /* Keep every settings control on one shared right edge. */

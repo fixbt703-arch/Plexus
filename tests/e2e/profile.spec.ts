@@ -81,6 +81,12 @@ test('profile name, username, bio and avatar reach the contact', async ({ browse
   await expect(a.locator('.settings__avatar-preview img')).toBeVisible();
   await a.click('[data-testid="settings-profile-save"]');
   await a.keyboard.press('Escape');
+  await expect(a.locator('[data-testid="profile-chip"] img.avatar__img')).toBeVisible({
+    timeout: 20_000,
+  });
+  await a.click('[data-testid="menu"]');
+  await expect(a.locator('.popover__profile img.avatar__img')).toBeVisible();
+  await a.keyboard.press('Escape');
 
   await expect(b.locator('.chat-row__name').first()).toHaveText('Аня Новая', {
     timeout: 20_000,

@@ -148,10 +148,19 @@ function appendAutoLink(fragment: DocumentFragment | HTMLElement, text: string):
   if (last < text.length) fragment.append(text.slice(last));
 }
 
-function appendNodes(fragment: DocumentFragment | HTMLElement, nodes: MarkdownNode[]): void {
+interface RenderOptions {
+  preview?: boolean;
+}
+
+function appendNodes(
+  fragment: DocumentFragment | HTMLElement,
+  nodes: MarkdownNode[],
+  options: RenderOptions = {},
+): void {
   for (const node of nodes) {
     if (node.type === 'text') {
-      appendAutoLink(fragment, node.text);
+      if (options.preview) fragment.append(node.text);
+      else appendAutoLink(fragment, node.text);
       continue;
     }
     if (node.type === 'code') {
@@ -162,6 +171,10 @@ function appendNodes(fragment: DocumentFragment | HTMLElement, nodes: MarkdownNo
       continue;
     }
     if (node.type === 'codeblock') {
+      if (options.preview) {
+        fragment.append(document.createTextNode(node.text.replace(/\s+/g, ' ')));
+        continue;
+      }
       const pre = document.createElement('pre');
       pre.className = 'msg__code-block';
       if (node.lang) pre.dataset.lang = node.lang;
@@ -172,12 +185,16 @@ function appendNodes(fragment: DocumentFragment | HTMLElement, nodes: MarkdownNo
       continue;
     }
     if (node.type === 'link') {
+      if (options.preview) {
+        appendNodes(fragment, node.children, options);
+        continue;
+      }
       const anchor = document.createElement('a');
       anchor.className = 'msg__link';
       anchor.href = node.href;
       anchor.target = '_blank';
       anchor.rel = 'noopener noreferrer nofollow';
-      appendNodes(anchor, node.children);
+      appendNodes(anchor, node.children, options);
       fragment.append(anchor);
       continue;
     }
@@ -194,30 +211,32 @@ function appendNodes(fragment: DocumentFragment | HTMLElement, nodes: MarkdownNo
               : 'span';
     const element = document.createElement(tag);
     if (node.type === 'spoiler') {
-      element.className = 'msg__spoiler';
-      element.setAttribute('role', 'button');
-      element.setAttribute('tabindex', '0');
-      element.setAttribute('title', 'Показать спойлер');
-      const reveal = (): void => {
-        element.classList.add('is-revealed');
-        element.removeAttribute('role');
-        element.removeAttribute('tabindex');
-        element.removeAttribute('title');
-      };
-      element.addEventListener('click', (event) => {
-        if (!element.classList.contains('is-revealed')) {
-          event.stopPropagation();
-          reveal();
-        }
-      });
-      element.addEventListener('keydown', (event) => {
-        if (event.key === 'Enter' || event.key === ' ') {
-          event.preventDefault();
-          reveal();
-        }
-      });
+      element.className = options.preview ? 'msg__spoiler is-preview' : 'msg__spoiler';
+      if (!options.preview) {
+        element.setAttribute('role', 'button');
+        element.setAttribute('tabindex', '0');
+        element.setAttribute('title', 'Показать спойлер');
+        const reveal = (): void => {
+          element.classList.add('is-revealed');
+          element.removeAttribute('role');
+          element.removeAttribute('tabindex');
+          element.removeAttribute('title');
+        };
+        element.addEventListener('click', (event) => {
+          if (!element.classList.contains('is-revealed')) {
+            event.stopPropagation();
+            reveal();
+          }
+        });
+        element.addEventListener('keydown', (event) => {
+          if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault();
+            reveal();
+          }
+        });
+      }
     }
-    appendNodes(element, node.children);
+    appendNodes(element, node.children, options);
     fragment.append(element);
   }
 }
@@ -225,5 +244,12 @@ function appendNodes(fragment: DocumentFragment | HTMLElement, nodes: MarkdownNo
 export function renderMarkdown(text: string): DocumentFragment {
   const fragment = document.createDocumentFragment();
   appendNodes(fragment, parseMarkdown(text));
+  return fragment;
+}
+
+/** Compact inline formatting for chat-list previews (no block elements or links). */
+export function renderMarkdownPreview(text: string): DocumentFragment {
+  const fragment = document.createDocumentFragment();
+  appendNodes(fragment, parseMarkdown(text), { preview: true });
   return fragment;
 }

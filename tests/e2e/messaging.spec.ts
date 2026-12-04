@@ -189,6 +189,12 @@ test('Telegram-style markdown is rendered safely in messages', async ({ browser 
   await expect(pageB.locator('.msg--out s').last()).toHaveText('зачёркнутый');
   await expect(pageB.locator('.msg--out code.msg__inline-code')).toHaveText('код');
   await expect(pageB.locator('.msg--out a.msg__link')).toHaveAttribute('href', 'https://example.com/');
+  await expect(pageB.locator('.chat-row__preview-text strong')).toHaveText('жирный');
+  await expect(pageB.locator('.chat-row__preview-text em')).toHaveText('курсив');
+  await expect(pageB.locator('.chat-row__preview-text')).not.toContainText('**');
+  const previewSpoiler = pageB.locator('.chat-row__preview .msg__spoiler.is-preview');
+  await expect(previewSpoiler).toHaveText('секрет');
+  await expect(previewSpoiler).toHaveCSS('filter', /blur/);
 
   await pageA.locator('[data-testid="chat-row"]').first().click();
   await pageA.waitForSelector('.chat');

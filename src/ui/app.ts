@@ -66,7 +66,7 @@ import {
 } from './dialogs';
 import { avatarEl, brandMark } from './brand';
 import { icon } from './icons';
-import { renderMarkdown } from './markdown';
+import { renderMarkdown, renderMarkdownPreview } from './markdown';
 import { closeAllModals, confirmDialog, hasOpenModal, openModal } from './modal';
 import { formatBytes, getBlob, getObjectUrl } from '../core/media';
 import { buildEmojiPicker } from './emoji';
@@ -733,7 +733,9 @@ export class App {
       if (contact.group && last.dir === 'in' && last.authorName) {
         preview.append(h('span', { class: 'chat-row__prefix', text: `${last.authorName}: ` }));
       }
-      preview.append(document.createTextNode(clampText(last.text, 70)));
+      const previewText = h('span', { class: 'chat-row__preview-text' });
+      previewText.append(renderMarkdownPreview(last.text));
+      preview.append(previewText);
     }
 
     const time = h('time', { class: 'chat-row__time', text: last ? formatChatStamp(last.ts) : '' });
@@ -3501,7 +3503,7 @@ export class App {
               openSettingsDialog(this);
             },
           },
-          avatarEl(identity.name, identity.color, 'sm'),
+          avatarEl(identity.name, identity.color, 'sm', false, identity.avatar),
           h(
             'span',
             { class: 'popover__profile-text' },
