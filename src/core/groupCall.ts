@@ -70,6 +70,7 @@ interface GroupSession {
   screenTrack: MediaStreamTrack | null;
   accepting: boolean;
   sharingPending: boolean;
+  cameraPending: boolean;
   error?: string;
 }
 
@@ -239,6 +240,7 @@ export class GroupCallManager {
       screenTrack: null,
       accepting: false,
       sharingPending: false,
+      cameraPending: false,
     };
   }
 
@@ -518,8 +520,13 @@ export class GroupCallManager {
       try {
         await peer.pc.setRemoteDescription({ type: 'answer', sdp: wire.sdp });
         await this.flushIce(peer);
-        peer.state = 'connecting';
-        session.states.set(from, 'connecting');
+        if (peer.pc.connectionState === 'connected') {
+          peer.state = 'connected';
+          session.states.set(from, 'connected');
+        } else {
+          peer.state = 'connecting';
+          session.states.set(from, 'connecting');
+        }
         this.emit();
       } catch {
         peer.state = 'failed';
@@ -599,8 +606,13 @@ export class GroupCallManager {
       const answer = await peer.pc.createAnswer();
       await peer.pc.setLocalDescription(answer);
       this.send(session, from, this.wire(session, 'answer', { sdp: answer.sdp }));
-      peer.state = 'connecting';
-      session.states.set(from, 'connecting');
+      if (peer.pc.connectionState === 'connected') {
+        peer.state = 'connected';
+        session.states.set(from, 'connected');
+      } else {
+        peer.state = 'connecting';
+        session.states.set(from, 'connecting');
+      }
       this.emit();
     } catch {
       peer.state = 'failed';
@@ -707,17 +719,73 @@ export class GroupCallManager {
     this.emit();
   }
 
-  toggleCamera(): void {
+  async toggleCamera(): Promise<void> {
     const session = this.current;
-    if (!session?.cameraTrack) return;
-    session.cameraOff = !session.cameraOff;
-    session.cameraTrack.enabled = !session.cameraOff;
-    this.emit();
+    if (!session || session.phase !== 'active') return;
+    if (session.cameraTrack) {
+      session.cameraOff = !session.cameraOff;
+      session.cameraTrack.enabled = !session.cameraOff;
+      this.emit();
+      return;
+    }
+    if (session.cameraPending) return;
+    session.cameraPending = true;
+    let stream: MediaStream | null = null;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: false,
+        video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: 'user' },
+      });
+      if (this.current !== session || session.phase !== 'active') {
+        for (const track of stream.getTracks()) track.stop();
+        return;
+      }
+      const track = stream.getVideoTracks()[0];
+      if (!track) return;
+      session.cameraTrack = track;
+      session.cameraOff = false;
+      session.video = true;
+      session.local?.addTrack(track);
+      for (const [peer, state] of session.peers) {
+        if (state.pc.connectionState === 'closed') continue;
+        state.pc.addTrack(track, session.local ?? new MediaStream([track]));
+        void this.renegotiatePeer(session, peer, state);
+      }
+      this.emit();
+    } catch {
+      for (const track of stream?.getTracks() ?? []) track.stop();
+      session.error = 'Нет доступа к камере.';
+      this.emit();
+    } finally {
+      session.cameraPending = false;
+      this.emit();
+    }
+  }
+
+  private async renegotiatePeer(
+    session: GroupSession,
+    peer: string,
+    state: PeerSession,
+  ): Promise<void> {
+    if (this.current !== session || state.pc.signalingState !== 'stable') return;
+    try {
+      const offer = await state.pc.createOffer({
+        offerToReceiveAudio: true,
+        offerToReceiveVideo: true,
+      });
+      await state.pc.setLocalDescription(offer);
+      this.send(session, peer, this.wire(session, 'offer', { sdp: offer.sdp }));
+      state.state = 'connecting';
+      session.states.set(peer, 'connecting');
+      this.emit();
+    } catch {
+      /* keep the participant connected with audio */
+    }
   }
 
   async toggleScreenShare(): Promise<void> {
     const session = this.current;
-    if (!session || session.phase !== 'active' || !session.video) return;
+    if (!session || session.phase !== 'active') return;
     if (session.sharingPending) return;
     if (session.screenSharing) {
       this.stopScreen(session);
@@ -735,9 +803,16 @@ export class GroupCallManager {
       if (!track) return;
       session.screenTrack = track;
       session.screenSharing = true;
-      for (const peer of session.peers.values()) {
-        const sender = peer.pc.getSenders().find((item) => item.track?.kind === 'video');
-        if (sender) await sender.replaceTrack(track);
+      session.video = true;
+      const renegotiate: Array<[string, PeerSession]> = [];
+      for (const [peer, state] of session.peers) {
+        const sender = state.pc.getSenders().find((item) => item.track?.kind === 'video');
+        if (sender) {
+          await sender.replaceTrack(track);
+        } else {
+          state.pc.addTrack(track, session.local ?? new MediaStream([track]));
+          renegotiate.push([peer, state]);
+        }
       }
       if (this.current !== session || session.phase !== 'active') {
         track.stop();
@@ -750,6 +825,9 @@ export class GroupCallManager {
       }
       track.onended = () => this.stopScreen(session);
       this.emit();
+      for (const [peer, state] of renegotiate) {
+        void this.renegotiatePeer(session, peer, state);
+      }
     } catch {
       for (const track of display?.getTracks() ?? []) track.stop();
       session.screenTrack?.stop();
@@ -766,7 +844,7 @@ export class GroupCallManager {
     if (session.cameraTrack) session.cameraTrack.enabled = !session.cameraOff;
     for (const peer of session.peers.values()) {
       const sender = peer.pc.getSenders().find((item) => item.track?.kind === 'video');
-      if (sender && session.cameraTrack) void sender.replaceTrack(session.cameraTrack);
+      if (sender) void sender.replaceTrack(session.cameraTrack ?? null);
     }
     const screenVideo = session.local?.getVideoTracks()[0];
     if (session.local && screenVideo) session.local.removeTrack(screenVideo);
@@ -774,6 +852,7 @@ export class GroupCallManager {
     session.screenTrack?.stop();
     session.screenTrack = null;
     session.screenSharing = false;
+    if (!session.cameraTrack) session.video = false;
     this.emit();
   }
 

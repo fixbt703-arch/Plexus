@@ -412,8 +412,8 @@ export class Messenger {
     this.groupCalls?.toggleMute();
   }
 
-  toggleGroupCallCamera(): void {
-    this.groupCalls?.toggleCamera();
+  toggleGroupCallCamera(): Promise<void> {
+    return this.groupCalls?.toggleCamera() ?? Promise.resolve();
   }
 
   toggleGroupCallScreenShare(): Promise<void> {
@@ -503,8 +503,8 @@ export class Messenger {
     this.calls?.toggleMute();
   }
 
-  toggleCallCamera(): void {
-    this.calls?.toggleCamera();
+  toggleCallCamera(): Promise<void> {
+    return this.calls?.toggleCamera() ?? Promise.resolve();
   }
 
   toggleScreenShare(): Promise<void> {

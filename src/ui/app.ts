@@ -870,21 +870,6 @@ export class App {
         },
         h('span', { html: icon('phone', 19) }),
       ),
-      h(
-        'button',
-        {
-          class: 'icon-btn chat-header__call',
-          type: 'button',
-          'aria-label': contact.group ? 'Групповой видеозвонок' : 'Видеозвонок',
-          title: contact.group ? 'Групповой видеозвонок' : 'Видеозвонок',
-          'data-testid': contact.group ? 'group-call-video' : 'call-video',
-          onclick: () =>
-            contact.group
-              ? this.startGroupCall(contact, 'video')
-              : this.startCall(contact, 'video'),
-        },
-        h('span', { html: icon('video', 20) }),
-      ),
     ];
 
     const header = h(
@@ -2884,7 +2869,7 @@ export class App {
     });
   }
 
-  private startCall(contact: Contact, media: 'audio' | 'video'): void {
+  private startCall(contact: Contact, media: 'audio' | 'video' = 'audio'): void {
     if (!this.messenger) return;
     if (!navigator.mediaDevices?.getUserMedia || typeof RTCPeerConnection === 'undefined') {
       toastError(
@@ -3025,32 +3010,28 @@ export class App {
       },
       h('span', { html: icon(snapshot.muted ? 'micoff' : 'mic', 22) }),
     );
-    const camera = snapshot.video
-      ? h(
-          'button',
-          {
-            class: `call-control${snapshot.cameraOff ? ' is-active' : ''}`,
-            type: 'button',
-            'aria-label': 'Камера',
-            'data-testid': 'call-camera',
-            onclick: () => this.messenger?.toggleCallCamera(),
-          },
-          h('span', { html: icon(snapshot.cameraOff ? 'videooff' : 'video', 22) }),
-        )
-      : null;
-    const screen = snapshot.video
-      ? h(
-          'button',
-          {
-            class: `call-control${snapshot.screenSharing ? ' is-active' : ''}`,
-            type: 'button',
-            'aria-label': 'Демонстрация экрана',
-            'data-testid': 'call-screen',
-            onclick: () => void this.messenger?.toggleScreenShare(),
-          },
-          h('span', { html: icon('screen', 22) }),
-        )
-      : null;
+    const camera = h(
+      'button',
+      {
+        class: `call-control${snapshot.cameraOff ? ' is-active' : ''}`,
+        type: 'button',
+        'aria-label': 'Камера',
+        'data-testid': 'call-camera',
+        onclick: () => void this.messenger?.toggleCallCamera(),
+      },
+      h('span', { html: icon(snapshot.cameraOff ? 'videooff' : 'video', 22) }),
+    );
+    const screen = h(
+      'button',
+      {
+        class: `call-control${snapshot.screenSharing ? ' is-active' : ''}`,
+        type: 'button',
+        'aria-label': 'Демонстрация экрана',
+        'data-testid': 'call-screen',
+        onclick: () => void this.messenger?.toggleScreenShare(),
+      },
+      h('span', { html: icon('screen', 22) }),
+    );
     const end = h(
       'button',
       {
@@ -3347,32 +3328,28 @@ export class App {
       },
       h('span', { html: icon(snapshot.muted ? 'micoff' : 'mic', 22) }),
     );
-    const camera = snapshot.video
-      ? h(
-          'button',
-          {
-            class: `call-control${snapshot.cameraOff ? ' is-active' : ''}`,
-            type: 'button',
-            'aria-label': 'Камера',
-            'data-testid': 'gcall-camera',
-            onclick: () => this.messenger?.toggleGroupCallCamera(),
-          },
-          h('span', { html: icon(snapshot.cameraOff ? 'videooff' : 'video', 22) }),
-        )
-      : null;
-    const screen = snapshot.video
-      ? h(
-          'button',
-          {
-            class: `call-control${snapshot.screenSharing ? ' is-active' : ''}`,
-            type: 'button',
-            'aria-label': 'Демонстрация экрана',
-            'data-testid': 'gcall-screen',
-            onclick: () => void this.messenger?.toggleGroupCallScreenShare(),
-          },
-          h('span', { html: icon('screen', 22) }),
-        )
-      : null;
+    const camera = h(
+      'button',
+      {
+        class: `call-control${snapshot.cameraOff ? ' is-active' : ''}`,
+        type: 'button',
+        'aria-label': 'Камера',
+        'data-testid': 'gcall-camera',
+        onclick: () => void this.messenger?.toggleGroupCallCamera(),
+      },
+      h('span', { html: icon(snapshot.cameraOff ? 'videooff' : 'video', 22) }),
+    );
+    const screen = h(
+      'button',
+      {
+        class: `call-control${snapshot.screenSharing ? ' is-active' : ''}`,
+        type: 'button',
+        'aria-label': 'Демонстрация экрана',
+        'data-testid': 'gcall-screen',
+        onclick: () => void this.messenger?.toggleGroupCallScreenShare(),
+      },
+      h('span', { html: icon('screen', 22) }),
+    );
     const end = h(
       'button',
       {

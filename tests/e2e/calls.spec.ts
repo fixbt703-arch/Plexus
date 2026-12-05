@@ -30,7 +30,7 @@ async function usernameOf(page: Page): Promise<string> {
   });
 }
 
-test('a video call connects over encrypted relay signaling and can be ended', async ({
+test('an audio call connects and camera/screen can be enabled', async ({
   browser,
 }) => {
   const contextA = await browser.newContext({ viewport: { width: 1280, height: 820 } });
@@ -67,12 +67,13 @@ test('a video call connects over encrypted relay signaling and can be ended', as
   await pageA.locator('[data-testid="chat-row"]').first().click();
   await pageA.waitForSelector('.chat');
 
-  await pageA.click('[data-testid="call-video"]');
+  await expect(pageA.locator('[data-testid="call-video"]')).toHaveCount(0);
+  await pageA.click('[data-testid="call-audio"]');
   await expect(pageA.locator('[data-testid="call-overlay"]')).toBeVisible();
   await expect(pageB.locator('[data-testid="call-overlay"][data-phase="incoming"]')).toBeVisible({
     timeout: 20_000,
   });
-  await expect(pageB.locator('[data-testid="call-overlay"]')).toContainText('Входящий видеозвонок');
+  await expect(pageB.locator('[data-testid="call-overlay"]')).toContainText('Входящий аудиозвонок');
   await pageB.screenshot({ path: 'tests/screens/call-incoming.png' });
   await pageB.evaluate(() => {
     const button = document.querySelector<HTMLButtonElement>('[data-testid="call-accept"]');
@@ -88,6 +89,20 @@ test('a video call connects over encrypted relay signaling and can be ended', as
   });
   await expect(pageA.locator('[data-testid="call-status"]')).toHaveText('В звонке');
   await expect(pageA.locator('[data-testid="call-remote"]')).toBeVisible();
+  await expect(pageA.locator('[data-testid="call-camera"]')).toBeVisible();
+  await expect(pageA.locator('[data-testid="call-screen"]')).toBeVisible();
+
+  await pageA.click('[data-testid="call-camera"]');
+  await expect
+    .poll(() =>
+      pageA.locator('[data-testid="call-local"]').evaluate((element) => {
+        return (element as HTMLVideoElement).srcObject instanceof MediaStream
+          ? ((element as HTMLVideoElement).srcObject as MediaStream).getVideoTracks().length
+          : 0;
+      }),
+    )
+    .toBeGreaterThan(0);
+  await expect(pageA.locator('[data-testid="call-overlay"]')).toHaveAttribute('data-phase', 'active');
 
   const remoteTracks = await pageB
     .locator('[data-testid="call-remote"]')
@@ -124,8 +139,14 @@ test('a video call connects over encrypted relay signaling and can be ended', as
   await expect(pageB.locator('[data-testid="call-overlay"][data-phase="active"]')).toBeVisible({
     timeout: 30_000,
   });
-  await expect(pageA.locator('[data-testid="call-camera"]')).toHaveCount(0);
-  await expect(pageA.locator('[data-testid="call-screen"]')).toHaveCount(0);
+  await expect(pageA.locator('[data-testid="call-camera"]')).toHaveCount(1);
+  await expect(pageA.locator('[data-testid="call-screen"]')).toHaveCount(1);
+  await pageA.click('[data-testid="call-screen"]');
+  await expect(pageA.locator('[data-testid="call-screen"]')).toHaveClass(/is-active/, {
+    timeout: 15_000,
+  });
+  await pageA.click('[data-testid="call-screen"]');
+  await expect(pageA.locator('[data-testid="call-screen"]')).not.toHaveClass(/is-active/);
   await pageA.click('[data-testid="call-end"]');
   await expect(pageA.locator('[data-testid="call-overlay"]')).toHaveCount(0, { timeout: 10_000 });
   await expect(pageB.locator('[data-testid="call-overlay"]')).toHaveCount(0, { timeout: 10_000 });

@@ -42,6 +42,7 @@ interface CallSession {
   disconnectTimer: ReturnType<typeof setTimeout> | null;
   accepting: boolean;
   sharingPending: boolean;
+  cameraPending: boolean;
   error?: string;
 }
 
@@ -171,6 +172,7 @@ export class CallManager {
       } else if (!session.remote.getTracks().some((item) => item.id === event.track.id)) {
         session.remote.addTrack(event.track);
       }
+      if (event.track.kind === 'video') session.video = true;
       this.emit();
     };
     pc.onconnectionstatechange = () => {
@@ -229,6 +231,7 @@ export class CallManager {
       disconnectTimer: null,
       accepting: false,
       sharingPending: false,
+      cameraPending: false,
     };
     this.current = session;
     this.emit();
@@ -327,6 +330,7 @@ export class CallManager {
         disconnectTimer: null,
         accepting: false,
         sharingPending: false,
+        cameraPending: false,
       };
       this.current = session;
       this.startTimer(session, OFFER_TIMEOUT, 'missed');
@@ -341,8 +345,15 @@ export class CallManager {
       try {
         await session.pc.setRemoteDescription({ type: 'answer', sdp: wire.sdp });
         await this.flushIce(session);
-        session.phase = 'connecting';
-        this.startTimer(session, CONNECT_TIMEOUT, 'failed');
+        if (session.pc.connectionState === 'connected') {
+          if (session.timeout) clearTimeout(session.timeout);
+          session.timeout = null;
+          session.phase = 'active';
+          if (!session.startedAt) session.startedAt = Date.now();
+        } else {
+          session.phase = 'connecting';
+          this.startTimer(session, CONNECT_TIMEOUT, 'failed');
+        }
         this.emit();
       } catch {
         this.finish(session, 'Не удалось соединиться', true);
@@ -410,6 +421,7 @@ export class CallManager {
   private async handleRenegotiation(session: CallSession, wire: WireCall): Promise<void> {
     if (!session.pc || !wire.sdp) return;
     try {
+      if (wire.video) session.video = true;
       await session.pc.setRemoteDescription({ type: 'offer', sdp: wire.sdp });
       await this.flushIce(session);
       const answer = await session.pc.createAnswer();
@@ -489,17 +501,73 @@ export class CallManager {
     this.emit();
   }
 
-  toggleCamera(): void {
+  async toggleCamera(): Promise<void> {
     const session = this.current;
-    if (!session?.cameraTrack) return;
-    session.cameraOff = !session.cameraOff;
-    session.cameraTrack.enabled = !session.cameraOff;
-    this.emit();
+    if (!session || session.phase !== 'active' || !session.pc) return;
+    if (session.cameraTrack) {
+      session.cameraOff = !session.cameraOff;
+      session.cameraTrack.enabled = !session.cameraOff;
+      this.emit();
+      return;
+    }
+    if (session.cameraPending) return;
+    session.cameraPending = true;
+    let stream: MediaStream | null = null;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: false,
+        video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: 'user' },
+      });
+      if (this.current !== session || session.phase !== 'active' || !session.pc) {
+        for (const track of stream.getTracks()) track.stop();
+        return;
+      }
+      const track = stream.getVideoTracks()[0];
+      if (!track) return;
+      session.cameraTrack = track;
+      session.cameraOff = false;
+      session.video = true;
+      session.local?.addTrack(track);
+      session.pc.addTrack(track, session.local ?? new MediaStream([track]));
+      this.emit();
+      await this.renegotiate(session);
+    } catch {
+      for (const track of stream?.getTracks() ?? []) track.stop();
+      session.error = 'Нет доступа к камере.';
+      this.emit();
+    } finally {
+      session.cameraPending = false;
+      this.emit();
+    }
+  }
+
+  private async renegotiate(session: CallSession): Promise<void> {
+    if (!session.pc || session.phase === 'ended' || session.pc.signalingState !== 'stable') return;
+    try {
+      const offer = await session.pc.createOffer({
+        offerToReceiveAudio: true,
+        offerToReceiveVideo: true,
+      });
+      await session.pc.setLocalDescription(offer);
+      this.send(session.peer, {
+        action: 'offer',
+        callId: session.id,
+        media: 'audio',
+        sdp: offer.sdp,
+        name: this.identity?.name,
+        video: session.video,
+      });
+      session.phase = 'connecting';
+      this.startTimer(session, CONNECT_TIMEOUT, 'failed');
+      this.emit();
+    } catch {
+      /* keep the call alive; the track simply is not sent */
+    }
   }
 
   async toggleScreenShare(): Promise<void> {
     const session = this.current;
-    if (!session || session.phase !== 'active' || !session.video || !session.pc) return;
+    if (!session || session.phase !== 'active' || !session.pc) return;
     if (session.sharingPending) return;
     if (session.screenSharing) {
       this.stopScreenShare(session);
@@ -516,11 +584,13 @@ export class CallManager {
       const track = display.getVideoTracks()[0];
       if (!track) return;
       const sender = session.pc.getSenders().find((item) => item.track?.kind === 'video');
-      if (!sender) {
-        track.stop();
-        return;
+      if (sender) {
+        await sender.replaceTrack(track);
+      } else {
+        session.local?.addTrack(track);
+        session.pc.addTrack(track, session.local ?? new MediaStream([track]));
+        session.video = true;
       }
-      await sender.replaceTrack(track);
       if (this.current !== session || session.phase !== 'active') {
         track.stop();
         return;
@@ -534,6 +604,7 @@ export class CallManager {
       session.screenSharing = true;
       track.onended = () => this.stopScreenShare(session);
       this.emit();
+      if (!sender) await this.renegotiate(session);
     } catch {
       for (const track of display?.getTracks() ?? []) track.stop();
       session.screenTrack?.stop();
@@ -549,13 +620,14 @@ export class CallManager {
     if (!session.screenSharing) return;
     const sender = session.pc?.getSenders().find((item) => item.track?.kind === 'video');
     if (session.cameraTrack) session.cameraTrack.enabled = !session.cameraOff;
-    if (sender && session.cameraTrack) void sender.replaceTrack(session.cameraTrack);
+    if (sender) void sender.replaceTrack(session.cameraTrack ?? null);
     const screenVideo = session.local?.getVideoTracks()[0];
     if (session.local && screenVideo) session.local.removeTrack(screenVideo);
     if (session.local && session.cameraTrack) session.local.addTrack(session.cameraTrack);
     session.screenTrack?.stop();
     session.screenTrack = null;
     session.screenSharing = false;
+    if (!session.cameraTrack) session.video = false;
     this.emit();
   }
 

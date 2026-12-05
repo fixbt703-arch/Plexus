@@ -199,11 +199,15 @@ test('Telegram-style markdown is rendered safely in messages', async ({ browser 
 
   await pageA.locator('[data-testid="chat-row"]').first().click();
   await pageA.waitForSelector('.chat');
+  await expect(pageA.locator('.day').last()).toHaveCSS('position', 'static');
   const spoiler = pageA.locator('.msg--in .msg__spoiler').last();
   await expect(spoiler).toBeVisible();
   await expect(spoiler).not.toHaveClass(/is-revealed/);
   await spoiler.click();
   await expect(spoiler).toHaveClass(/is-revealed/);
+  await expect(pageA.locator('.chat-row__preview .msg__spoiler.is-preview')).toHaveClass(
+    /is-revealed/,
+  );
   await expect(pageA.locator('.msg--in strong').last()).toHaveText('жирный');
 
   const incoming = pageA.locator('.msg--in').last();

@@ -1072,9 +1072,6 @@ a {
   display: flex;
   justify-content: center;
   margin: 16px 0 10px;
-  position: sticky;
-  top: 0;
-  z-index: 1;
   pointer-events: none;
 }
 
@@ -6239,25 +6236,63 @@ html.is-desktop .auth__card {
 }
 
 .msg__spoiler {
+  --spoiler-ink: var(--text);
   display: inline;
   padding: 0 3px;
   border-radius: 4px;
-  background-color: #1c1c26;
+  background-color: transparent;
   background-image:
-    radial-gradient(circle at 24% 34%, rgba(255, 255, 255, 0.86) 0 1px, transparent 1.4px),
-    radial-gradient(circle at 72% 66%, rgba(255, 255, 255, 0.55) 0 1px, transparent 1.5px);
+    radial-gradient(
+      circle at 22% 28%,
+      color-mix(in srgb, var(--spoiler-ink) 92%, transparent) 0 1.7px,
+      transparent 2.8px
+    ),
+    radial-gradient(
+      circle at 72% 66%,
+      color-mix(in srgb, var(--spoiler-ink) 82%, transparent) 0 2.3px,
+      transparent 3.6px
+    ),
+    radial-gradient(
+      circle at 44% 78%,
+      color-mix(in srgb, var(--spoiler-ink) 74%, transparent) 0 2.7px,
+      transparent 4.1px
+    ),
+    radial-gradient(
+      circle at 86% 24%,
+      color-mix(in srgb, var(--spoiler-ink) 66%, transparent) 0 3px,
+      transparent 4.6px
+    ),
+    radial-gradient(
+      circle at 12% 68%,
+      color-mix(in srgb, var(--spoiler-ink) 58%, transparent) 0 1.4px,
+      transparent 2.5px
+    ),
+    radial-gradient(
+      circle at 56% 14%,
+      color-mix(in srgb, var(--spoiler-ink) 50%, transparent) 0 2px,
+      transparent 3.2px
+    );
   background-size:
-    7px 7px,
-    11px 11px;
+    11px 10px,
+    17px 13px,
+    23px 17px,
+    29px 23px,
+    37px 29px,
+    13px 19px;
   background-position:
     0 0,
-    4px 3px;
+    4px 3px,
+    9px 5px,
+    14px 8px,
+    6px 12px,
+    2px 7px;
   color: transparent;
+  filter: blur(0.8px);
   cursor: pointer;
   user-select: none;
   animation: spoiler-grain 0.9s steps(4) infinite;
   transition:
-    background-color 0.16s var(--ease),
+    filter 0.16s var(--ease),
     color 0.16s var(--ease);
 }
 
@@ -6265,9 +6300,14 @@ html.is-desktop .auth__card {
   color: transparent;
 }
 
+.msg--out .msg__spoiler,
+.chat-row.is-active .msg__spoiler {
+  --spoiler-ink: #fff;
+}
+
 .msg__spoiler.is-revealed {
-  background-color: transparent;
   background-image: none;
+  filter: none;
   animation: none;
   color: inherit;
   cursor: inherit;
@@ -6287,27 +6327,47 @@ html.is-desktop .auth__card {
   0% {
     background-position:
       0 0,
-      4px 3px;
+      4px 3px,
+      9px 5px,
+      14px 8px,
+      6px 12px,
+      2px 7px;
   }
   25% {
     background-position:
       2px 1px,
-      1px 7px;
+      7px 6px,
+      4px 9px,
+      8px 4px,
+      11px 3px,
+      6px 2px;
   }
   50% {
     background-position:
-      0 3px,
-      7px 2px;
+      0 4px,
+      10px 1px,
+      2px 7px,
+      5px 12px,
+      3px 6px,
+      8px 4px;
   }
   75% {
     background-position:
       3px 0,
-      2px 5px;
+      5px 5px,
+      11px 3px,
+      2px 6px,
+      9px 9px,
+      1px 8px;
   }
   100% {
     background-position:
       0 0,
-      4px 3px;
+      4px 3px,
+      9px 5px,
+      14px 8px,
+      6px 12px,
+      2px 7px;
   }
 }
 
@@ -6321,8 +6381,12 @@ html.is-desktop .auth__card {
   .msg__spoiler {
     padding: 0 2px;
     background-size:
-      6px 6px,
-      9px 9px;
+      10px 9px,
+      15px 12px,
+      21px 16px,
+      27px 21px,
+      33px 27px,
+      12px 17px;
   }
 }
 

@@ -77,7 +77,8 @@ test('three-person group call connects the mesh and keeps the call after one lea
   await makeGroup(pages);
   const [a, b, c] = pages;
 
-  await a.click('[data-testid="group-call-video"]');
+  await expect(a.locator('[data-testid="group-call-video"]')).toHaveCount(0);
+  await a.click('[data-testid="group-call-audio"]');
   await expect(a.locator('[data-testid="group-call-overlay"]')).toBeVisible();
   await expect(b.locator('[data-testid="group-call-overlay"][data-phase="incoming"]')).toBeVisible({
     timeout: 20_000,

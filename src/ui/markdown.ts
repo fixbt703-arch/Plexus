@@ -152,6 +152,31 @@ interface RenderOptions {
   preview?: boolean;
 }
 
+const revealedSpoilers = new Set<string>();
+
+function plainText(nodes: MarkdownNode[]): string {
+  let result = '';
+  for (const node of nodes) {
+    if (node.type === 'text' || node.type === 'code' || node.type === 'codeblock') {
+      result += node.text;
+    } else {
+      result += plainText(node.children);
+    }
+  }
+  return result;
+}
+
+function revealSpoiler(key: string): void {
+  revealedSpoilers.add(key);
+  for (const spoiler of document.querySelectorAll<HTMLElement>('.msg__spoiler')) {
+    if (spoiler.textContent !== key) continue;
+    spoiler.classList.add('is-revealed');
+    spoiler.removeAttribute('role');
+    spoiler.removeAttribute('tabindex');
+    spoiler.removeAttribute('title');
+  }
+}
+
 function appendNodes(
   fragment: DocumentFragment | HTMLElement,
   nodes: MarkdownNode[],
@@ -211,27 +236,24 @@ function appendNodes(
               : 'span';
     const element = document.createElement(tag);
     if (node.type === 'spoiler') {
-      element.className = options.preview ? 'msg__spoiler is-preview' : 'msg__spoiler';
-      if (!options.preview) {
+      const key = plainText(node.children);
+      const alreadyRevealed = revealedSpoilers.has(key);
+      element.className =
+        `${options.preview ? 'msg__spoiler is-preview' : 'msg__spoiler'}${alreadyRevealed ? ' is-revealed' : ''}`;
+      if (!options.preview && !alreadyRevealed) {
         element.setAttribute('role', 'button');
         element.setAttribute('tabindex', '0');
         element.setAttribute('title', 'Показать спойлер');
-        const reveal = (): void => {
-          element.classList.add('is-revealed');
-          element.removeAttribute('role');
-          element.removeAttribute('tabindex');
-          element.removeAttribute('title');
-        };
         element.addEventListener('click', (event) => {
           if (!element.classList.contains('is-revealed')) {
             event.stopPropagation();
-            reveal();
+            revealSpoiler(key);
           }
         });
         element.addEventListener('keydown', (event) => {
           if (event.key === 'Enter' || event.key === ' ') {
             event.preventDefault();
-            reveal();
+            revealSpoiler(key);
           }
         });
       }
