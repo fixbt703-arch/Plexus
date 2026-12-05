@@ -5375,8 +5375,31 @@ html.is-desktop .auth__card {
   white-space: nowrap;
 }
 
+.msg--group {
+  gap: 7px;
+}
+
 .msg--group .msg__bubble {
   margin-top: 2px;
+}
+
+.msg__avatar {
+  width: 36px;
+  height: 36px;
+  flex: none;
+  margin-bottom: 1px;
+  box-shadow: var(--shadow-xs);
+}
+
+@media (max-width: 540px) {
+  .msg--group {
+    gap: 5px;
+  }
+
+  .msg__avatar {
+    width: 32px;
+    height: 32px;
+  }
 }
 
 .group-create {

@@ -1233,6 +1233,7 @@ export class App {
     if (contact.group && !outgoing) row.classList.add('msg--group');
 
     const bubble = h('div', { class: 'msg__bubble' });
+    let groupAvatar: HTMLElement | null = null;
     if (contact.group && !outgoing) {
       const groupProfile = message.authorPk
         ? contact.group?.memberProfiles?.[message.authorPk]
@@ -1241,19 +1242,23 @@ export class App {
       const authorName = groupProfile?.name || message.authorName || member?.name || 'Участник';
       const authorColor = groupProfile?.color || message.authorColor || member?.color || 'blue';
       const authorAvatar = groupProfile?.avatar || message.authorAvatar || member?.avatar;
-      bubble.append(
-        h(
-          'span',
-          { class: 'msg__author' },
-          avatarEl(authorName, authorColor, 'xs', false, authorAvatar),
-          h('span', { class: 'msg__author-name', text: authorName }),
-        ),
-      );
+      groupAvatar = avatarEl(authorName, authorColor, 'sm', false, authorAvatar);
+      groupAvatar.classList.add('msg__avatar');
+      groupAvatar.title = authorName;
+      groupAvatar.setAttribute('aria-label', authorName);
     }
     if (message.replyTo) {
       const original = this.store.getMessage(chatId, message.replyTo);
       if (original) {
-        const author = original.dir === 'out' ? 'Вы' : contact.name;
+        const originalProfile = original.authorPk
+          ? contact.group?.memberProfiles?.[original.authorPk]
+          : undefined;
+        const author =
+          original.dir === 'out'
+            ? 'Вы'
+            : originalProfile?.name ||
+              original.authorName ||
+              (contact.group ? 'Участник' : contact.name);
         const quoteText = h('span', { class: 'quote__text' });
         quoteText.append(renderMarkdownPreview(original.text));
         const quote = h(
@@ -1316,6 +1321,7 @@ export class App {
       },
       h('span', { html: icon('reply', 18) }),
     );
+    if (groupAvatar) row.append(groupAvatar);
     row.append(bubble, replyButton);
 
     row.addEventListener('dblclick', () => this.setReply(message));
