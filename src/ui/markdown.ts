@@ -153,36 +153,135 @@ interface RenderOptions {
 }
 
 const revealedSpoilers = new Set<string>();
-const SPOILER_LAYER_SIZES = [
-  [11, 10],
-  [17, 13],
-  [23, 17],
-  [29, 23],
-  [37, 29],
-  [13, 19],
-] as const;
-let spoilerTimer: number | null = null;
 
-function randomizeSpoiler(spoiler: HTMLElement): void {
-  for (let index = 0; index < SPOILER_LAYER_SIZES.length; index++) {
-    const [width, height] = SPOILER_LAYER_SIZES[index];
-    spoiler.style.setProperty(`--spoiler-x${index + 1}`, `${Math.floor(Math.random() * width)}px`);
-    spoiler.style.setProperty(`--spoiler-y${index + 1}`, `${Math.floor(Math.random() * height)}px`);
+interface SpoilerParticle {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  radius: number;
+  alpha: number;
+}
+
+interface SpoilerEffect {
+  element: HTMLElement;
+  canvas: HTMLCanvasElement;
+  context: CanvasRenderingContext2D;
+  particles: SpoilerParticle[];
+  width: number;
+  height: number;
+  color: string;
+}
+
+const spoilerEffects = new Map<HTMLElement, SpoilerEffect>();
+let spoilerFrame = 0;
+let spoilerLast = 0;
+
+function createParticles(width: number, height: number): SpoilerParticle[] {
+  const count = Math.max(28, Math.min(220, Math.round((width * height) / 14)));
+  const particles: SpoilerParticle[] = [];
+  for (let index = 0; index < count; index++) {
+    particles.push({
+      x: Math.random() * width,
+      y: Math.random() * height,
+      vx: (Math.random() - 0.5) * 14,
+      vy: (Math.random() - 0.5) * 14,
+      radius: 0.45 + Math.random() * 1.25,
+      alpha: 0.35 + Math.random() * 0.6,
+    });
+  }
+  return particles;
+}
+
+function removeSpoilerEffect(element: HTMLElement): void {
+  const effect = spoilerEffects.get(element);
+  if (!effect) return;
+  effect.canvas.remove();
+  spoilerEffects.delete(element);
+  if (!spoilerEffects.size && spoilerFrame) {
+    cancelAnimationFrame(spoilerFrame);
+    spoilerFrame = 0;
   }
 }
 
-function startSpoilerMotion(): void {
-  if (spoilerTimer || typeof window === 'undefined') return;
-  if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
-  spoilerTimer = window.setInterval(() => {
-    const spoilers = document.querySelectorAll<HTMLElement>('.msg__spoiler:not(.is-revealed)');
-    if (!spoilers.length) {
-      if (spoilerTimer !== null) window.clearInterval(spoilerTimer);
-      spoilerTimer = null;
-      return;
+function resizeSpoiler(effect: SpoilerEffect): boolean {
+  const width = Math.max(1, Math.round(effect.element.clientWidth));
+  const height = Math.max(1, Math.round(effect.element.clientHeight));
+  if (width === effect.width && height === effect.height) return false;
+  const ratio = Math.min(2, window.devicePixelRatio || 1);
+  effect.width = width;
+  effect.height = height;
+  effect.canvas.width = Math.round(width * ratio);
+  effect.canvas.height = Math.round(height * ratio);
+  effect.context.setTransform(ratio, 0, 0, ratio, 0, 0);
+  effect.particles = createParticles(width, height);
+  effect.color = getComputedStyle(effect.element.parentElement ?? effect.element).color;
+  return true;
+}
+
+function drawSpoiler(effect: SpoilerEffect, delta: number, animate: boolean): void {
+  const { context, width, height } = effect;
+  context.clearRect(0, 0, width, height);
+  context.fillStyle = effect.color;
+  for (const particle of effect.particles) {
+    if (animate) {
+      particle.vx += (Math.random() - 0.5) * 8 * delta;
+      particle.vy += (Math.random() - 0.5) * 8 * delta;
+      particle.vx = Math.max(-22, Math.min(22, particle.vx));
+      particle.vy = Math.max(-22, Math.min(22, particle.vy));
+      particle.x += particle.vx * delta;
+      particle.y += particle.vy * delta;
+      if (particle.x < 0) particle.x += width;
+      else if (particle.x > width) particle.x -= width;
+      if (particle.y < 0) particle.y += height;
+      else if (particle.y > height) particle.y -= height;
     }
-    for (const spoiler of spoilers) randomizeSpoiler(spoiler);
-  }, 130);
+    context.globalAlpha = particle.alpha;
+    context.beginPath();
+    context.arc(particle.x, particle.y, particle.radius, 0, Math.PI * 2);
+    context.fill();
+  }
+  context.globalAlpha = 1;
+}
+
+function spoilerTick(now: number): void {
+  const delta = Math.min(0.05, Math.max(0.008, (now - (spoilerLast || now)) / 1000));
+  spoilerLast = now;
+  for (const [element, effect] of spoilerEffects) {
+    if (!element.isConnected || element.classList.contains('is-revealed')) {
+      removeSpoilerEffect(element);
+      continue;
+    }
+    resizeSpoiler(effect);
+    drawSpoiler(effect, delta, true);
+  }
+  if (spoilerEffects.size) spoilerFrame = requestAnimationFrame(spoilerTick);
+  else spoilerFrame = 0;
+}
+
+function startSpoilerEffect(element: HTMLElement): void {
+  if (typeof window === 'undefined' || spoilerEffects.has(element)) return;
+  if (element.classList.contains('is-revealed')) return;
+  const canvas = document.createElement('canvas');
+  canvas.className = 'msg__spoiler-canvas';
+  canvas.setAttribute('aria-hidden', 'true');
+  const context = canvas.getContext('2d');
+  if (!context) return;
+  element.append(canvas);
+  const effect: SpoilerEffect = {
+    element,
+    canvas,
+    context,
+    particles: [],
+    width: 0,
+    height: 0,
+    color: getComputedStyle(element.parentElement ?? element).color,
+  };
+  spoilerEffects.set(element, effect);
+  if (!spoilerFrame) {
+    spoilerLast = 0;
+    spoilerFrame = requestAnimationFrame(spoilerTick);
+  }
 }
 
 function plainText(nodes: MarkdownNode[]): string {
@@ -202,6 +301,7 @@ function revealSpoiler(key: string): void {
   for (const spoiler of document.querySelectorAll<HTMLElement>('.msg__spoiler')) {
     if (spoiler.textContent !== key) continue;
     spoiler.classList.add('is-revealed');
+    removeSpoilerEffect(spoiler);
     spoiler.removeAttribute('role');
     spoiler.removeAttribute('tabindex');
     spoiler.removeAttribute('title');
@@ -267,7 +367,6 @@ function appendNodes(
               : 'span';
     const element = document.createElement(tag);
     if (node.type === 'spoiler') {
-      startSpoilerMotion();
       const key = plainText(node.children);
       const alreadyRevealed = revealedSpoilers.has(key);
       element.className =
@@ -292,6 +391,9 @@ function appendNodes(
     }
     appendNodes(element, node.children, options);
     fragment.append(element);
+    if (node.type === 'spoiler' && !element.classList.contains('is-revealed')) {
+      startSpoilerEffect(element);
+    }
   }
 }
 

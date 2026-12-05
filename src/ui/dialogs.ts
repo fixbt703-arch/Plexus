@@ -24,7 +24,7 @@ import { icon } from './icons';
 import { confirmDialog, openModal, type ModalHandle } from './modal';
 import { toast, toastError } from './toast';
 
-const VERSION = '1.0.9';
+const VERSION = '1.0.10';
 
 function settingsSection(title: string, ...children: Node[]): HTMLElement {
   return h(
@@ -678,7 +678,7 @@ export function openSettingsDialog(app: App): ModalHandle {
     h(
       'p',
       { class: 'settings__note' },
-      'Файлы шифруются на устройстве по частям и загружаются на выбранный публичный Blossom-сервер. Plexus не хранит их у себя. Бесплатные серверы обычно ограничивают размер (часто 100 МБ), поэтому для файлов около 1 ГБ нужен свой или платный Blossom.',
+      'До 8 МБ файл идёт через relay, 8–100 МБ — частями на выбранный публичный Blossom-сервер, а от 100 МБ — напрямую между онлайн-участниками по WebRTC. Лимит вложения — 10 ГБ. Публичные Blossom-серверы обычно ограничены 100 МБ, поэтому большие файлы используют прямую передачу.',
     ),
   );
 

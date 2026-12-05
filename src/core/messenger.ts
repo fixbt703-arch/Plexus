@@ -391,7 +391,9 @@ export class Messenger {
       name:
         pk === self?.pk
           ? self.name
-          : this.store.getContact(pk)?.name || 'Участник',
+          : group.memberProfiles?.[pk]?.name ||
+            this.store.getContact(pk)?.name ||
+            'Участник',
     }));
     return this.groupCalls.start(group.id, group.name, group.members, names, media);
   }
@@ -566,6 +568,14 @@ export class Messenger {
       ),
     ).slice(0, 50);
     if (!members.length) return null;
+    const memberProfiles: NonNullable<GroupInfo['memberProfiles']> = {
+      [identity.pk]: { name: identity.name, color: identity.color },
+    };
+    for (const pk of members) {
+      const member = this.store.getContact(pk);
+      if (!member) continue;
+      memberProfiles[pk] = { name: member.name, color: member.color };
+    }
     const group: GroupInfo = {
       id: createGroupId(),
       name: title,
@@ -576,6 +586,7 @@ export class Messenger {
       createdBy: identity.pk,
       revision: 1,
       updatedAt: Date.now(),
+      memberProfiles,
     };
     const contact = this.store.addGroup(group);
     this.emit({ type: 'contacts' });
@@ -625,7 +636,11 @@ export class Messenger {
         ts: message.ts,
         reply: message.replyTo,
         att: message.attachment,
-        sender: { pk: identity.pk, name: identity.name, color: identity.color },
+        sender: {
+          pk: identity.pk,
+          name: identity.name,
+          color: identity.color,
+        },
       };
       const encrypted = await encryptGroupPayload(group.key, payload);
       const event = buildGroupEvent(
@@ -1094,7 +1109,11 @@ export class Messenger {
       text: caption,
       ts: message.ts,
       att: attachment,
-      sender: { pk: identity.pk, name: identity.name, color: identity.color },
+      sender: {
+        pk: identity.pk,
+        name: identity.name,
+        color: identity.color,
+      },
     };
     try {
       const encrypted = await encryptGroupPayload(group.key, payload);
@@ -1351,7 +1370,11 @@ export class Messenger {
           ts: message.ts,
           reply: message.replyTo,
           att: attachment,
-          sender: { pk: identity.pk, name: identity.name, color: identity.color },
+          sender: {
+            pk: identity.pk,
+            name: identity.name,
+            color: identity.color,
+          },
         };
         const encrypted = await encryptGroupPayload(group.key, payload);
         const result = await pool.publish(
@@ -2066,6 +2089,23 @@ export class Messenger {
   }
 
   updateProfile(): void {
+    const identity = this.store.identity;
+    let groupsChanged = false;
+    if (identity) {
+      const profile = {
+        name: identity.name,
+        color: identity.color,
+        avatar: identity.avatar,
+        updatedAt: Date.now(),
+      };
+      for (const contact of this.store.contacts.values()) {
+        if (!contact.group) continue;
+        if (this.store.updateGroupMemberProfile(contact.group.id, identity.pk, profile)) {
+          groupsChanged = true;
+        }
+      }
+    }
+    if (groupsChanged) this.emit({ type: 'contacts' });
     this.broadcastProfile();
   }
 
@@ -2156,10 +2196,18 @@ export class Messenger {
 
   private broadcastProfile(): void {
     if (!this.pool) return;
+    const identity = this.store.identity;
+    const peers = new Set<string>();
     for (const contact of this.store.contacts.values()) {
-      if (contact.group) continue;
-      this.sendProfile(contact.pk);
+      if (contact.group) {
+        for (const member of contact.group.members) {
+          if (member !== identity?.pk) peers.add(member);
+        }
+      } else {
+        peers.add(contact.pk);
+      }
     }
+    for (const peer of peers) this.sendProfile(peer);
   }
 
   async lookupUsername(username: string): Promise<UsernameLookup | null> {
@@ -2256,9 +2304,23 @@ export class Messenger {
   }
 
   private applyProfile(peer: string, wire: WireProfile): void {
+    const updatedAt = wire.updatedAt ?? 0;
+    const groupPatch = {
+      name: wire.name,
+      color: wire.color,
+      avatar: wire.avatar,
+      updatedAt,
+    };
+    for (const contact of this.store.contacts.values()) {
+      if (!contact.group?.members.includes(peer)) continue;
+      const changed = this.store.updateGroupMemberProfile(contact.group.id, peer, groupPatch);
+      const authorsChanged = this.store.updateMessageAuthors(contact.pk, peer, groupPatch);
+      if (changed) this.emit({ type: 'contacts' });
+      if (authorsChanged) this.emit({ type: 'messages', chatId: contact.pk, refresh: true });
+    }
+
     const contact = this.store.getContact(peer);
     if (!contact || contact.group) return;
-    const updatedAt = wire.updatedAt ?? 0;
     if (contact.profileUpdatedAt && updatedAt <= contact.profileUpdatedAt) return;
     const changed = this.store.updateContactProfile(peer, {
       name: wire.name,
@@ -2298,8 +2360,23 @@ export class Messenger {
       members.some((pk) => !group.members.includes(pk));
     const name = (patch.name ?? group.name).replace(/\s+/g, ' ').trim().slice(0, 64);
     if (!name) return false;
+    const memberProfiles = { ...(group.memberProfiles ?? {}) };
+    for (const pk of Object.keys(memberProfiles)) {
+      if (!members.includes(pk)) delete memberProfiles[pk];
+    }
+    memberProfiles[identity.pk] = { name: identity.name, color: identity.color, avatar: memberProfiles[identity.pk]?.avatar };
+    for (const pk of members) {
+      const member = this.store.getContact(pk);
+      if (!member) continue;
+      memberProfiles[pk] = {
+        name: member.name,
+        color: member.color,
+        avatar: memberProfiles[pk]?.avatar ?? member.avatar,
+      };
+    }
     const next: GroupInfo = {
       ...group,
+      memberProfiles,
       name,
       description:
         patch.description !== undefined
@@ -2326,11 +2403,18 @@ export class Messenger {
         // New members must not receive the key that was used before they
         // joined. Existing members may need the immediately previous key to
         // decrypt messages that were already in flight during the rotation.
+        const sentProfiles = Object.fromEntries(
+          Object.entries(next.memberProfiles ?? {}).map(([pk, profile]) => [
+            pk,
+            { name: profile.name, color: profile.color },
+          ]),
+        );
+        const sentGroupBase = { ...next, memberProfiles: sentProfiles };
         const sentGroup = memberSetChanged
           ? existingMembers.has(member)
-            ? next
-            : { ...next, previousKeys: undefined }
-          : { ...next, previousKeys: undefined };
+            ? sentGroupBase
+            : { ...sentGroupBase, previousKeys: undefined }
+          : { ...sentGroupBase, previousKeys: undefined };
         const wire: WireGroupUpdate = { v: 1, t: 'gupdate', group: sentGroup };
         void this.sendControl(member, wire);
       } catch {
@@ -2361,10 +2445,26 @@ export class Messenger {
         return;
       }
     }
+    const mergedProfiles = { ...(existing?.memberProfiles ?? {}) };
+    for (const [pk, profile] of Object.entries(group.memberProfiles ?? {})) {
+      mergedProfiles[pk] = {
+        ...(mergedProfiles[pk] ?? {}),
+        ...profile,
+        avatar: profile.avatar ?? mergedProfiles[pk]?.avatar,
+        updatedAt: Math.max(
+          profile.updatedAt ?? 0,
+          mergedProfiles[pk]?.updatedAt ?? 0,
+        ) || undefined,
+      };
+    }
+    for (const pk of Object.keys(mergedProfiles)) {
+      if (!group.members.includes(pk)) delete mergedProfiles[pk];
+    }
+    const mergedWithProfiles = { ...group, memberProfiles: mergedProfiles };
     const merged =
       existing && group.key === existing.key && !group.previousKeys && existing.previousKeys
-        ? { ...group, previousKeys: existing.previousKeys }
-        : group;
+        ? { ...mergedWithProfiles, previousKeys: existing.previousKeys }
+        : mergedWithProfiles;
     this.store.addGroup(merged);
     this.emit({ type: 'contacts' });
     const pending = this.pendingGroupEvents.get(merged.id);
@@ -2423,9 +2523,30 @@ export class Messenger {
     const wire = parseGroupPayload(JSON.stringify(payload));
     if (!wire || wire.gid !== gid || wire.sender.pk !== event.pubkey) return;
     if (this.store.isMessageReplayBlocked(contact.pk, wire.id)) return;
+    const senderProfile = {
+      name: wire.sender.name,
+      color: wire.sender.color,
+      avatar: wire.sender.avatar,
+      updatedAt: event.created_at * 1000,
+    };
+    const profileChanged = this.store.updateGroupMemberProfile(
+      gid,
+      wire.sender.pk,
+      senderProfile,
+    );
+    const effectiveProfile =
+      this.store.getGroup(gid)?.group?.memberProfiles?.[wire.sender.pk] ?? senderProfile;
+    const authorsChanged = this.store.updateMessageAuthors(
+      contact.pk,
+      wire.sender.pk,
+      effectiveProfile,
+    );
+    if (profileChanged) this.emit({ type: 'contacts' });
+    if (authorsChanged) this.emit({ type: 'messages', chatId: contact.pk, refresh: true });
     if (wire.att) this.expectAttachment(wire.att, wire.sender.pk);
     if (this.store.hasMessage(contact.pk, wire.id)) return;
     const ts = this.normalizeTimestamp(event, wire.ts);
+    const currentProfile = this.store.getGroup(gid)?.group?.memberProfiles?.[wire.sender.pk];
     const message: Message = {
       id: wire.id,
       chatId: contact.pk,
@@ -2434,8 +2555,10 @@ export class Messenger {
       ts,
       status: 'read',
       replyTo: wire.reply,
-      authorName: wire.sender.name || 'Участник',
-      authorColor: wire.sender.color || 'blue',
+      authorPk: wire.sender.pk,
+      authorName: currentProfile?.name || wire.sender.name || 'Участник',
+      authorColor: currentProfile?.color || wire.sender.color || 'blue',
+      authorAvatar: currentProfile?.avatar,
       attachment: wire.att,
     };
     if (!this.store.addMessage(message)) return;

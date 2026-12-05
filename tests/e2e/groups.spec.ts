@@ -82,7 +82,7 @@ test('a three-person encrypted group exchanges messages and survives reload', as
   await expect(pages[2].locator('.msg--in .msg__text').last()).toHaveText('Всем привет', {
     timeout: 20_000,
   });
-  await expect(pages[1].locator('.msg--in .msg__author').last()).toHaveText('Аня');
+  await expect(pages[1].locator('.msg--in .msg__author-name').last()).toHaveText('Аня');
 
   await pages[1].fill('[data-testid="composer-input"]', 'Привет, Аня');
   await pages[1].click('[data-testid="send-button"]');
@@ -92,7 +92,50 @@ test('a three-person encrypted group exchanges messages and survives reload', as
   await expect(pages[2].locator('.msg--in .msg__text').last()).toHaveText('Привет, Аня', {
     timeout: 20_000,
   });
-  await expect(pages[0].locator('.msg--in .msg__author').last()).toHaveText('Боб');
+  await expect(pages[0].locator('.msg--in .msg__author-name').last()).toHaveText('Боб');
+
+  const avatarDataUrl = await pages[1].evaluate(() => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 120;
+    canvas.height = 120;
+    const context = canvas.getContext('2d');
+    if (context) {
+      context.fillStyle = '#0ea5e9';
+      context.fillRect(0, 0, 120, 120);
+      context.fillStyle = '#fff';
+      context.font = 'bold 52px sans-serif';
+      context.fillText('Б', 36, 78);
+    }
+    return canvas.toDataURL('image/png');
+  });
+  await pages[1].click('[data-testid="profile-chip"]');
+  await pages[1].fill('[data-testid="settings-name"]', 'Боб Новый');
+  await pages[1].setInputFiles('[data-testid="settings-avatar-input"]', {
+    name: 'group-avatar.png',
+    mimeType: 'image/png',
+    buffer: Buffer.from(avatarDataUrl.split(',')[1], 'base64'),
+  });
+  await expect(pages[1].locator('.settings__avatar-preview img')).toBeVisible();
+  await pages[1].click('[data-testid="settings-profile-save"]');
+  await expect(pages[1].locator('[data-testid="profile-chip"] img.avatar__img')).toBeVisible({
+    timeout: 20_000,
+  });
+  await pages[1].keyboard.press('Escape');
+  await expect(pages[0].locator('.msg--in .msg__author-name').last()).toHaveText('Боб Новый', {
+    timeout: 20_000,
+  });
+  await pages[0].click('[data-testid="chat-profile"]');
+  await expect(pages[0].locator('.group-info__member img.avatar__img')).toHaveCount(1, {
+    timeout: 10_000,
+  });
+  await pages[0].keyboard.press('Escape');
+
+  await pages[1].fill('[data-testid="composer-input"]', 'Новое имя');
+  await pages[1].click('[data-testid="send-button"]');
+  await expect(pages[0].locator('.msg--in .msg__author-name').last()).toHaveText('Боб Новый', {
+    timeout: 20_000,
+  });
+  await expect(pages[0].locator('.msg--in .msg__author img.avatar__img').last()).toBeVisible();
 
   const photoDataUrl = await pages[0].evaluate(() => {
     const canvas = document.createElement('canvas');

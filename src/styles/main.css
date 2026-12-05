@@ -5351,12 +5351,28 @@ html.is-desktop .auth__card {
 }
 
 .msg__author {
-  display: block;
+  display: flex;
+  align-items: center;
+  gap: 5px;
   font-size: 11px;
   font-weight: 750;
   letter-spacing: 0.01em;
   color: var(--accent);
   padding: 1px 8px 0;
+}
+
+.msg__author .avatar {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  font-size: 7px;
+}
+
+.msg__author-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .msg--group .msg__bubble {
@@ -6236,78 +6252,31 @@ html.is-desktop .auth__card {
 }
 
 .msg__spoiler {
-  --spoiler-ink: var(--text);
-  display: inline;
+  position: relative;
+  display: inline-block;
+  overflow: hidden;
   padding: 0 3px;
   border-radius: 4px;
-  background-color: transparent;
-  background-image:
-    radial-gradient(
-      circle at 22% 28%,
-      color-mix(in srgb, var(--spoiler-ink) 92%, transparent) 0 1.05px,
-      transparent 2px
-    ),
-    radial-gradient(
-      circle at 72% 66%,
-      color-mix(in srgb, var(--spoiler-ink) 82%, transparent) 0 1.35px,
-      transparent 2.3px
-    ),
-    radial-gradient(
-      circle at 44% 78%,
-      color-mix(in srgb, var(--spoiler-ink) 74%, transparent) 0 1.55px,
-      transparent 2.6px
-    ),
-    radial-gradient(
-      circle at 86% 24%,
-      color-mix(in srgb, var(--spoiler-ink) 66%, transparent) 0 1.75px,
-      transparent 2.9px
-    ),
-    radial-gradient(
-      circle at 12% 68%,
-      color-mix(in srgb, var(--spoiler-ink) 58%, transparent) 0 0.9px,
-      transparent 1.8px
-    ),
-    radial-gradient(
-      circle at 56% 14%,
-      color-mix(in srgb, var(--spoiler-ink) 50%, transparent) 0 1.2px,
-      transparent 2.2px
-    );
-  background-size:
-    11px 10px,
-    17px 13px,
-    23px 17px,
-    29px 23px,
-    37px 29px,
-    13px 19px;
-  background-position:
-    var(--spoiler-x1, 0) var(--spoiler-y1, 0),
-    var(--spoiler-x2, 4px) var(--spoiler-y2, 3px),
-    var(--spoiler-x3, 9px) var(--spoiler-y3, 5px),
-    var(--spoiler-x4, 14px) var(--spoiler-y4, 8px),
-    var(--spoiler-x5, 6px) var(--spoiler-y5, 12px),
-    var(--spoiler-x6, 2px) var(--spoiler-y6, 7px);
   color: transparent;
-  filter: blur(0.45px);
   cursor: pointer;
   user-select: none;
-  transition:
-    background-position 0.13s linear,
-    filter 0.16s var(--ease),
-    color 0.16s var(--ease);
+  vertical-align: baseline;
 }
 
 .msg__spoiler * {
   color: transparent;
 }
 
-.msg--out .msg__spoiler,
-.chat-row.is-active .msg__spoiler {
-  --spoiler-ink: #fff;
+.msg__spoiler-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  filter: blur(0.25px);
 }
 
 .msg__spoiler.is-revealed {
-  background-image: none;
-  filter: none;
   color: inherit;
   cursor: inherit;
   user-select: text;
@@ -6317,6 +6286,10 @@ html.is-desktop .auth__card {
   color: inherit;
 }
 
+.msg__spoiler.is-revealed .msg__spoiler-canvas {
+  display: none;
+}
+
 .msg__spoiler.is-preview {
   cursor: inherit;
 }
@@ -6324,13 +6297,6 @@ html.is-desktop .auth__card {
 @media (max-width: 640px) {
   .msg__spoiler {
     padding: 0 2px;
-    background-size:
-      10px 9px,
-      15px 12px,
-      21px 16px,
-      27px 21px,
-      33px 27px,
-      12px 17px;
   }
 }
 

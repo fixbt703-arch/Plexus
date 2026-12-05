@@ -50,9 +50,18 @@ export interface Message {
   ts: number;
   status: MessageStatus;
   replyTo?: string;
+  authorPk?: string;
   authorName?: string;
   authorColor?: string;
+  authorAvatar?: string;
   attachment?: AttachmentMeta;
+}
+
+export interface MemberProfile {
+  name?: string;
+  color?: string;
+  avatar?: string;
+  updatedAt?: number;
 }
 
 export interface GroupInfo {
@@ -68,6 +77,7 @@ export interface GroupInfo {
   revision?: number;
   updatedAt?: number;
   previousKeys?: string[];
+  memberProfiles?: Record<string, MemberProfile>;
 }
 
 export interface Contact {
@@ -119,7 +129,7 @@ export interface Settings {
 }
 
 export type AppUpdate =
-  | { type: 'messages'; chatId: string }
+  | { type: 'messages'; chatId: string; refresh?: boolean }
   | { type: 'contacts' }
   | { type: 'unread'; chatId?: string }
   | { type: 'connection' }

@@ -195,12 +195,13 @@ test('Telegram-style markdown is rendered safely in messages', async ({ browser 
   const previewSpoiler = pageB.locator('.chat-row__preview .msg__spoiler.is-preview');
   await expect(previewSpoiler).toHaveText('секрет');
   await expect(previewSpoiler).toHaveCSS('color', 'rgba(0, 0, 0, 0)');
+  await expect(previewSpoiler.locator('canvas.msg__spoiler-canvas')).toBeVisible();
   const spoilerBefore = await previewSpoiler.evaluate(
-    (element) => getComputedStyle(element).backgroundPosition,
+    (element) => (element.querySelector('canvas') as HTMLCanvasElement | null)?.toDataURL(),
   );
   await pageA.waitForTimeout(350);
   const spoilerAfter = await previewSpoiler.evaluate(
-    (element) => getComputedStyle(element).backgroundPosition,
+    (element) => (element.querySelector('canvas') as HTMLCanvasElement | null)?.toDataURL(),
   );
   expect(spoilerAfter).not.toBe(spoilerBefore);
 

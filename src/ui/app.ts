@@ -101,6 +101,7 @@ type RenderOptions = {
   animate?: boolean;
   keepScroll?: boolean;
   stick?: boolean;
+  rebuild?: boolean;
 };
 
 interface PendingAttachment {
@@ -1059,6 +1060,7 @@ export class App {
     }
     const visibleIds = new Set(visible.map((message) => message.id));
     const canReuse =
+      !options.rebuild &&
       this.renderedChat === this.activeChat &&
       this.messageNodes.size > 0 &&
       Array.from(this.renderedIds).every((id) => visibleIds.has(id));
@@ -1232,11 +1234,20 @@ export class App {
 
     const bubble = h('div', { class: 'msg__bubble' });
     if (contact.group && !outgoing) {
+      const groupProfile = message.authorPk
+        ? contact.group?.memberProfiles?.[message.authorPk]
+        : undefined;
+      const member = message.authorPk ? this.store.getContact(message.authorPk) : undefined;
+      const authorName = groupProfile?.name || message.authorName || member?.name || 'Участник';
+      const authorColor = groupProfile?.color || message.authorColor || member?.color || 'blue';
+      const authorAvatar = groupProfile?.avatar || message.authorAvatar || member?.avatar;
       bubble.append(
-        h('span', {
-          class: 'msg__author',
-          text: message.authorName || 'Участник',
-        }),
+        h(
+          'span',
+          { class: 'msg__author' },
+          avatarEl(authorName, authorColor, 'xs', false, authorAvatar),
+          h('span', { class: 'msg__author-name', text: authorName }),
+        ),
       );
     }
     if (message.replyTo) {
@@ -1935,7 +1946,7 @@ export class App {
   private async prepareAttachment(file: File, token: number): Promise<void> {
     if (!file.size) return;
     if (file.size > MAX_ATTACHMENT_BYTES) {
-      toastError('Файл слишком большой. Максимальный размер — 1 ГБ.');
+      toastError('Файл слишком большой. Максимальный размер — 10 ГБ.');
       return;
     }
     const kind: AttachmentKind = file.type.startsWith('image/')
@@ -2586,10 +2597,15 @@ export class App {
     if (!group) return;
     const members = group.members.map((pk) => {
       const known = this.store.getContact(pk);
+      const profile = group.memberProfiles?.[pk];
       return {
         pk,
-        name: known?.name || (pk === this.store.identity?.pk ? 'Вы' : 'Участник'),
-        color: known?.color || 'blue',
+        name:
+          profile?.name ||
+          known?.name ||
+          (pk === this.store.identity?.pk ? 'Вы' : 'Участник'),
+        color: profile?.color || known?.color || 'blue',
+        avatar: profile?.avatar || known?.avatar,
       };
     });
     const list = h('div', { class: 'group-info__members' });
@@ -2598,7 +2614,7 @@ export class App {
         h(
           'div',
           { class: 'group-info__member' },
-          avatarEl(member.name, member.color, 'sm'),
+          avatarEl(member.name, member.color, 'sm', false, member.avatar),
           h('span', { class: 'group-info__name', text: member.name }),
         ),
       );
@@ -2752,12 +2768,20 @@ export class App {
       memberBox.replaceChildren();
       for (const pk of Array.from(memberSet)) {
         const known = this.store.getContact(pk);
+        const profile = group.memberProfiles?.[pk];
+        const memberName = profile?.name || known?.name || 'Участник';
         memberBox.append(
           h(
             'div',
             { class: 'group-settings__member' },
-            avatarEl(known?.name || 'Участник', known?.color || 'blue', 'sm', false, known?.avatar),
-            h('span', { class: 'group-settings__member-name', text: known?.name || 'Участник' }),
+            avatarEl(
+              memberName,
+              profile?.color || known?.color || 'blue',
+              'sm',
+              false,
+              profile?.avatar || known?.avatar,
+            ),
+            h('span', { class: 'group-settings__member-name', text: memberName }),
             h(
               'button',
               {
@@ -3754,10 +3778,11 @@ export class App {
           const all = this.store.getMessages(update.chatId);
           const visible = all.slice(Math.max(0, all.length - this.visibleLimit));
           const structural =
+            update.refresh === true ||
             visible.length !== this.renderedIds.size ||
             visible.some((message) => !this.renderedIds.has(message.id));
           if (structural) {
-            this.renderMessages({ animate: true });
+            this.renderMessages({ animate: true, rebuild: update.refresh === true });
           } else {
             // Status-only changes must not recreate video/audio elements:
             // replacing the DOM while a video is playing looks like flicker.

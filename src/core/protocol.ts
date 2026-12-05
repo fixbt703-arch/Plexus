@@ -26,7 +26,7 @@ export const MEDIA_CHUNK_SIZE = 30_000;
 export const RELAY_ATTACHMENT_BYTES = 8 * 1024 * 1024;
 /** Files at or above this size go directly over WebRTC instead of Blossom. */
 export const DIRECT_TRANSFER_BYTES = 100 * 1024 * 1024;
-export const MAX_ATTACHMENT_BYTES = 1024 * 1024 * 1024;
+export const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024 * 1024;
 export const MAX_ATTACHMENT_CHUNKS = 400;
 export const REMOTE_PART_BYTES = 4 * 1024 * 1024;
 export const MAX_REMOTE_PARTS = 400;
@@ -198,6 +198,7 @@ export interface GroupMessageWire {
     pk: string;
     name?: string;
     color?: string;
+    avatar?: string;
   };
 }
 
@@ -814,6 +815,12 @@ export function parseGroupPayload(raw: string): GroupMessageWire | null {
       pk: data.sender.pk.toLowerCase(),
       name: safeTrim(data.sender.name, 64) || undefined,
       color: normalizeColor(typeof data.sender.color === 'string' ? data.sender.color : undefined),
+      avatar:
+        typeof data.sender.avatar === 'string' &&
+        data.sender.avatar.startsWith('data:image/') &&
+        data.sender.avatar.length <= 45_000
+          ? data.sender.avatar
+          : undefined,
     },
   };
 }

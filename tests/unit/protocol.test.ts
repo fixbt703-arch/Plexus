@@ -108,7 +108,7 @@ describe('protocol / validation', () => {
     expect(parseWire(JSON.stringify({ v: 1, t: 'ack', s: 'read', ids: [] }))).toBeNull();
   });
 
-  it('accepts a 1 GB Blossom attachment manifest and rejects broken parts', () => {
+  it('accepts a 10 GB attachment manifest and rejects broken parts', () => {
     const base = {
       v: 1,
       t: 'msg',
@@ -119,7 +119,7 @@ describe('protocol / validation', () => {
         id: 'att-big',
         kind: 'file',
         name: 'video.mp4',
-        size: 1024 * 1024 * 1024,
+        size: 10 * 1024 * 1024 * 1024,
         mime: 'video/mp4',
         chunks: 1,
         remote: {
@@ -131,7 +131,7 @@ describe('protocol / validation', () => {
     };
     expect(parseWire(JSON.stringify(base))).toMatchObject({
       t: 'msg',
-      att: { size: 1024 * 1024 * 1024, chunks: 1 },
+      att: { size: 10 * 1024 * 1024 * 1024, chunks: 1 },
     });
     expect(
       parseWire(
@@ -145,7 +145,7 @@ describe('protocol / validation', () => {
       parseWire(
         JSON.stringify({
           ...base,
-          att: { ...base.att, size: 1024 * 1024 * 1024 + 1 },
+          att: { ...base.att, size: 10 * 1024 * 1024 * 1024 + 1 },
         }),
       ),
     ).toBeNull();

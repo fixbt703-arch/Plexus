@@ -4,6 +4,7 @@ import type {
   Contact,
   Density,
   GroupInfo,
+  MemberProfile,
   FontSize,
   Identity,
   Message,
@@ -117,12 +118,31 @@ function validGroup(value: unknown): GroupInfo | null {
   if (!Array.isArray(raw.members) || raw.members.length > 200) return null;
   const members = raw.members.filter((pk): pk is string => typeof pk === 'string' && isHex64(pk));
   if (!members.length) return null;
+  const normalizedMembers = Array.from(new Set(members.map((pk) => pk.toLowerCase())));
+  const memberProfiles: Record<string, MemberProfile> = {};
+  if (raw.memberProfiles && typeof raw.memberProfiles === 'object' && !Array.isArray(raw.memberProfiles)) {
+    for (const [pk, value] of Object.entries(raw.memberProfiles)) {
+      const key = pk.toLowerCase();
+      if (!isHex64(key) || !normalizedMembers.includes(key)) continue;
+      if (!value || typeof value !== 'object' || Array.isArray(value)) continue;
+      const profile = value as Record<string, unknown>;
+      const name = typeof profile.name === 'string' ? cleanName(profile.name, '') : '';
+      const color = normalizeColor(typeof profile.color === 'string' ? profile.color : undefined);
+      const avatar = cleanAvatar(profile.avatar);
+      const updatedAt =
+        typeof profile.updatedAt === 'number' && Number.isFinite(profile.updatedAt)
+          ? Math.round(profile.updatedAt)
+          : undefined;
+      if (!name && !color && !avatar && !updatedAt) continue;
+      memberProfiles[key] = { name: name || undefined, color, avatar, updatedAt };
+    }
+  }
   return {
     id: raw.id.toLowerCase(),
     name: cleanName(raw.name, 'Группа'),
     color: normalizeColor(typeof raw.color === 'string' ? raw.color : undefined),
     key: raw.key.toLowerCase(),
-    members: Array.from(new Set(members.map((pk) => pk.toLowerCase()))),
+    members: normalizedMembers,
     createdAt:
       typeof raw.createdAt === 'number' && Number.isFinite(raw.createdAt)
         ? raw.createdAt
@@ -152,6 +172,7 @@ function validGroup(value: unknown): GroupInfo | null {
           .slice(0, 3)
           .map((key) => key.toLowerCase())
       : undefined,
+    memberProfiles: Object.keys(memberProfiles).length ? memberProfiles : undefined,
   };
 }
 
@@ -180,8 +201,10 @@ function validMessage(value: unknown, chatId: string): Message | null {
     ts: m.ts,
     status,
     replyTo: typeof m.replyTo === 'string' ? m.replyTo : undefined,
+    authorPk: typeof m.authorPk === 'string' && isHex64(m.authorPk) ? m.authorPk.toLowerCase() : undefined,
     authorName: typeof m.authorName === 'string' ? m.authorName : undefined,
     authorColor: typeof m.authorColor === 'string' ? m.authorColor : undefined,
+    authorAvatar: cleanAvatar(m.authorAvatar),
     attachment:
       m.attachment && typeof m.attachment === 'object'
         ? (m.attachment as AttachmentMeta)
@@ -645,6 +668,65 @@ export class Store {
 
   getGroup(groupId: string): Contact | undefined {
     return this.contacts.get(`g:${groupId}`);
+  }
+
+  updateGroupMemberProfile(groupId: string, pk: string, profile: MemberProfile): boolean {
+    const group = this.getGroup(groupId)?.group;
+    if (!group || !group.members.includes(pk)) return false;
+    const previous = group.memberProfiles?.[pk] ?? {};
+    if (
+      profile.updatedAt !== undefined &&
+      previous.updatedAt !== undefined &&
+      profile.updatedAt <= previous.updatedAt
+    ) {
+      return false;
+    }
+    const name = profile.name !== undefined ? cleanName(profile.name, previous.name || '') : previous.name;
+    const color =
+      profile.color !== undefined
+        ? normalizeColor(profile.color)
+        : previous.color;
+    const avatar =
+      profile.avatar !== undefined ? cleanAvatar(profile.avatar) : previous.avatar;
+    const updatedAt =
+      profile.updatedAt !== undefined ? profile.updatedAt : previous.updatedAt;
+    if (
+      name === previous.name &&
+      color === previous.color &&
+      avatar === previous.avatar &&
+      updatedAt === previous.updatedAt
+    ) {
+      return false;
+    }
+    group.memberProfiles = {
+      ...(group.memberProfiles ?? {}),
+      [pk]: { name: name || undefined, color, avatar, updatedAt },
+    };
+    this.saveContacts();
+    return true;
+  }
+
+  updateMessageAuthors(chatId: string, pk: string, profile: MemberProfile): boolean {
+    const list = this.messages.get(chatId);
+    if (!list?.length) return false;
+    let changed = false;
+    for (const message of list) {
+      if (message.authorPk !== pk) continue;
+      if (profile.name && message.authorName !== profile.name) {
+        message.authorName = profile.name;
+        changed = true;
+      }
+      if (profile.color && message.authorColor !== profile.color) {
+        message.authorColor = profile.color;
+        changed = true;
+      }
+      if (profile.avatar !== undefined && message.authorAvatar !== profile.avatar) {
+        message.authorAvatar = profile.avatar;
+        changed = true;
+      }
+    }
+    if (changed) this.persistMessages(chatId);
+    return changed;
   }
 
   removeContact(pk: string): void {
