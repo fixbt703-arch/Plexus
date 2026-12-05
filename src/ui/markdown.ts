@@ -153,6 +153,37 @@ interface RenderOptions {
 }
 
 const revealedSpoilers = new Set<string>();
+const SPOILER_LAYER_SIZES = [
+  [11, 10],
+  [17, 13],
+  [23, 17],
+  [29, 23],
+  [37, 29],
+  [13, 19],
+] as const;
+let spoilerTimer: number | null = null;
+
+function randomizeSpoiler(spoiler: HTMLElement): void {
+  for (let index = 0; index < SPOILER_LAYER_SIZES.length; index++) {
+    const [width, height] = SPOILER_LAYER_SIZES[index];
+    spoiler.style.setProperty(`--spoiler-x${index + 1}`, `${Math.floor(Math.random() * width)}px`);
+    spoiler.style.setProperty(`--spoiler-y${index + 1}`, `${Math.floor(Math.random() * height)}px`);
+  }
+}
+
+function startSpoilerMotion(): void {
+  if (spoilerTimer || typeof window === 'undefined') return;
+  if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
+  spoilerTimer = window.setInterval(() => {
+    const spoilers = document.querySelectorAll<HTMLElement>('.msg__spoiler:not(.is-revealed)');
+    if (!spoilers.length) {
+      if (spoilerTimer !== null) window.clearInterval(spoilerTimer);
+      spoilerTimer = null;
+      return;
+    }
+    for (const spoiler of spoilers) randomizeSpoiler(spoiler);
+  }, 130);
+}
 
 function plainText(nodes: MarkdownNode[]): string {
   let result = '';
@@ -236,6 +267,7 @@ function appendNodes(
               : 'span';
     const element = document.createElement(tag);
     if (node.type === 'spoiler') {
+      startSpoilerMotion();
       const key = plainText(node.children);
       const alreadyRevealed = revealedSpoilers.has(key);
       element.className =

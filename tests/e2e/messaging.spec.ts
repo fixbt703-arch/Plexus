@@ -195,11 +195,24 @@ test('Telegram-style markdown is rendered safely in messages', async ({ browser 
   const previewSpoiler = pageB.locator('.chat-row__preview .msg__spoiler.is-preview');
   await expect(previewSpoiler).toHaveText('секрет');
   await expect(previewSpoiler).toHaveCSS('color', 'rgba(0, 0, 0, 0)');
-  await expect(previewSpoiler).toHaveCSS('animation-name', 'spoiler-grain');
+  const spoilerBefore = await previewSpoiler.evaluate(
+    (element) => getComputedStyle(element).backgroundPosition,
+  );
+  await pageA.waitForTimeout(350);
+  const spoilerAfter = await previewSpoiler.evaluate(
+    (element) => getComputedStyle(element).backgroundPosition,
+  );
+  expect(spoilerAfter).not.toBe(spoilerBefore);
 
   await pageA.locator('[data-testid="chat-row"]').first().click();
   await pageA.waitForSelector('.chat');
   await expect(pageA.locator('.day').last()).toHaveCSS('position', 'static');
+  const alignment = await pageA.evaluate(() => {
+    const day = document.querySelector('.day')?.getBoundingClientRect();
+    const row = document.querySelector('.msg')?.getBoundingClientRect();
+    return day && row ? Math.abs(day.left - row.left) : 999;
+  });
+  expect(alignment).toBeLessThanOrEqual(1);
   const spoiler = pageA.locator('.msg--in .msg__spoiler').last();
   await expect(spoiler).toBeVisible();
   await expect(spoiler).not.toHaveClass(/is-revealed/);

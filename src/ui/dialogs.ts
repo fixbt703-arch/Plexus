@@ -24,7 +24,7 @@ import { icon } from './icons';
 import { confirmDialog, openModal, type ModalHandle } from './modal';
 import { toast, toastError } from './toast';
 
-const VERSION = '1.0.8';
+const VERSION = '1.0.9';
 
 function settingsSection(title: string, ...children: Node[]): HTMLElement {
   return h(

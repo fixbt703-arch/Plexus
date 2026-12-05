@@ -1071,7 +1071,7 @@ a {
 .day {
   display: flex;
   justify-content: center;
-  margin: 16px 0 10px;
+  margin: 16px auto 10px;
   pointer-events: none;
 }
 
@@ -3839,7 +3839,7 @@ p {
 }
 
 .day {
-  margin: 18px 0 12px;
+  margin: 18px auto 12px;
 }
 
 .day__label {
@@ -6244,33 +6244,33 @@ html.is-desktop .auth__card {
   background-image:
     radial-gradient(
       circle at 22% 28%,
-      color-mix(in srgb, var(--spoiler-ink) 92%, transparent) 0 1.7px,
-      transparent 2.8px
+      color-mix(in srgb, var(--spoiler-ink) 92%, transparent) 0 1.05px,
+      transparent 2px
     ),
     radial-gradient(
       circle at 72% 66%,
-      color-mix(in srgb, var(--spoiler-ink) 82%, transparent) 0 2.3px,
-      transparent 3.6px
+      color-mix(in srgb, var(--spoiler-ink) 82%, transparent) 0 1.35px,
+      transparent 2.3px
     ),
     radial-gradient(
       circle at 44% 78%,
-      color-mix(in srgb, var(--spoiler-ink) 74%, transparent) 0 2.7px,
-      transparent 4.1px
+      color-mix(in srgb, var(--spoiler-ink) 74%, transparent) 0 1.55px,
+      transparent 2.6px
     ),
     radial-gradient(
       circle at 86% 24%,
-      color-mix(in srgb, var(--spoiler-ink) 66%, transparent) 0 3px,
-      transparent 4.6px
+      color-mix(in srgb, var(--spoiler-ink) 66%, transparent) 0 1.75px,
+      transparent 2.9px
     ),
     radial-gradient(
       circle at 12% 68%,
-      color-mix(in srgb, var(--spoiler-ink) 58%, transparent) 0 1.4px,
-      transparent 2.5px
+      color-mix(in srgb, var(--spoiler-ink) 58%, transparent) 0 0.9px,
+      transparent 1.8px
     ),
     radial-gradient(
       circle at 56% 14%,
-      color-mix(in srgb, var(--spoiler-ink) 50%, transparent) 0 2px,
-      transparent 3.2px
+      color-mix(in srgb, var(--spoiler-ink) 50%, transparent) 0 1.2px,
+      transparent 2.2px
     );
   background-size:
     11px 10px,
@@ -6280,18 +6280,18 @@ html.is-desktop .auth__card {
     37px 29px,
     13px 19px;
   background-position:
-    0 0,
-    4px 3px,
-    9px 5px,
-    14px 8px,
-    6px 12px,
-    2px 7px;
+    var(--spoiler-x1, 0) var(--spoiler-y1, 0),
+    var(--spoiler-x2, 4px) var(--spoiler-y2, 3px),
+    var(--spoiler-x3, 9px) var(--spoiler-y3, 5px),
+    var(--spoiler-x4, 14px) var(--spoiler-y4, 8px),
+    var(--spoiler-x5, 6px) var(--spoiler-y5, 12px),
+    var(--spoiler-x6, 2px) var(--spoiler-y6, 7px);
   color: transparent;
-  filter: blur(0.8px);
+  filter: blur(0.45px);
   cursor: pointer;
   user-select: none;
-  animation: spoiler-grain 0.9s steps(4) infinite;
   transition:
+    background-position 0.13s linear,
     filter 0.16s var(--ease),
     color 0.16s var(--ease);
 }
@@ -6308,7 +6308,6 @@ html.is-desktop .auth__card {
 .msg__spoiler.is-revealed {
   background-image: none;
   filter: none;
-  animation: none;
   color: inherit;
   cursor: inherit;
   user-select: text;
@@ -6320,61 +6319,6 @@ html.is-desktop .auth__card {
 
 .msg__spoiler.is-preview {
   cursor: inherit;
-  animation-duration: 1.8s;
-}
-
-@keyframes spoiler-grain {
-  0% {
-    background-position:
-      0 0,
-      4px 3px,
-      9px 5px,
-      14px 8px,
-      6px 12px,
-      2px 7px;
-  }
-  25% {
-    background-position:
-      2px 1px,
-      7px 6px,
-      4px 9px,
-      8px 4px,
-      11px 3px,
-      6px 2px;
-  }
-  50% {
-    background-position:
-      0 4px,
-      10px 1px,
-      2px 7px,
-      5px 12px,
-      3px 6px,
-      8px 4px;
-  }
-  75% {
-    background-position:
-      3px 0,
-      5px 5px,
-      11px 3px,
-      2px 6px,
-      9px 9px,
-      1px 8px;
-  }
-  100% {
-    background-position:
-      0 0,
-      4px 3px,
-      9px 5px,
-      14px 8px,
-      6px 12px,
-      2px 7px;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .msg__spoiler {
-    animation: none;
-  }
 }
 
 @media (max-width: 640px) {
